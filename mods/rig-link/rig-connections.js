@@ -341,7 +341,8 @@ export function partitionRowsByConnection(rows, pred = null, { conn = null, conf
 /**
  * Shared rig resolver applying (connection, id) identity, the unstamped-row adoption rule, and refuse-on-ambiguity:
  * returns `{ rig, conn, ambiguous: false }`, `{ rig: undefined, conn: null, ambiguous: true, reason }`,
- * or `{ rig: undefined, conn: null, ambiguous: false, staleIdNameCollision? }`.
+ * or `{ rig: undefined, conn: null, ambiguous: false, staleIdNameCollision?, reason? }` (where `reason: STALE_RIG_REFUSAL`
+ * is present whenever an explicit `rigId` misses by ID while colliding with another rig's `name`).
  */
 export function resolveRig(rigs, { rigId, name, conn = null, config = null, multi = null, allowNameFallback } = {}) {
   const list = Array.isArray(rigs) ? rigs : [];
@@ -358,8 +359,14 @@ export function resolveRig(rigs, { rigId, name, conn = null, config = null, mult
     if (allowNameFallback !== true) {
       const nameCollision = partitionRowsByConnection(list, (r) => r.name === rigId && r.id !== rigId, { conn, config, multi });
       // Rejected unstamped rows are never owner evidence, but a name match on one still proves collision with a stale explicit ID.
+      // Fold the collision into `reason: STALE_RIG_REFUSAL` alongside `staleIdNameCollision: true` so callers cannot conflate it with a plain miss.
       const staleIdNameCollision = nameCollision.eligible.length > 0 || nameCollision.unstampedRejected.length > 0;
-      return { rig: undefined, conn: null, ambiguous: false, ...(staleIdNameCollision ? { staleIdNameCollision: true } : {}) };
+      return {
+        rig: undefined,
+        conn: null,
+        ambiguous: false,
+        ...(staleIdNameCollision ? { staleIdNameCollision: true, reason: STALE_RIG_REFUSAL } : {}),
+      };
     }
   }
 
@@ -406,7 +413,13 @@ export function resolvePod(rigs, { rigId = null, rigName = null, podName, conn =
   const distinctRigs = [...new Map(eligible.map((e) => [`${e.conn ?? ""}\0${e.row?.id ?? e.row?.name ?? ""}`, e.row])).values()];
   if (distinctRigs.length > 1) {
     const names = distinctRigs.map((r) => r?.name ?? r?.id).filter(Boolean);
-    const example = names[0] ? `pod ${names[0]}/${podName}` : `pod <rig>/${podName}`;
+    const first = distinctRigs[0];
+    const firstName = first?.name ?? first?.id;
+    const nameCollidesWithOtherId = Boolean(
+      firstName && partitionRowsByConnection(list, (r) => r !== first && r?.id === firstName, { conn, config, multi }).eligible.length > 0,
+    );
+    const qualifier = nameCollidesWithOtherId ? (first?.id ?? firstName) : firstName;
+    const example = qualifier ? `pod ${qualifier}/${podName}` : `pod <rig>/${podName}`;
     return {
       rig: undefined,
       conn: null,

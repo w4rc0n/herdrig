@@ -30,7 +30,7 @@ import {withFocusContext,focusHandleFor} from './rig-lib.js';
 // Needs-You: a request row expands in place to the request's words and a reply box (Answer or
 // Resolve, Ctrl+Enter); the item page shows the same. Drafts are rig-menu's (`shared("rig.drafts")`, draftKey).
 import { View, div, svg } from "gpui-kit";
-import { sharedLoopbackDaemonUrl, sharedRigData, rigOperatorDisabled, stampRows, messageDialogSpace, rowsIdentityOf, RIG_DATA_STAMP } from "./rig-lib.js";
+import { sharedLoopbackDaemonUrl, sharedRigData, rigOperatorDisabled, canOfferRigResume, stampRows, messageDialogSpace, rowsIdentityOf, RIG_DATA_STAMP } from "./rig-lib.js";
 import { relativeTimeText, specRealpathAvailable, sameDaemon, listAddedMachine, requestFailed } from "./rig-lib.js";
 import { counted, plainError, statusWord, errorDiagnostic } from "./rig-words.js";
 import {activationPair} from './rig-activation.js';
@@ -42,6 +42,13 @@ import { filterAttentionHealth, isHealthAttention, saveStateFile, stateSaveFailu
 import { h_flex, v_flex, TextView, Editor, EditorState, TextareaState, Textarea, HoverCard } from "gpui-base";
 import { appHome, home, readTextFile, writeTextFile, theme, run as rawRun, exec as rawExec, props, shared, setShared as rawSetShared, settings, openOverlay as rawOpenOverlay, nextCommand, watchFolder, spaces, panes, terminals, hc as rawHc, layout, layouts, window, notify as rawNotify, machines } from "herdr";
 const notify = value => errorNotice(rawNotify, value);
+const retrySpecExport = (path, entry) => /^\/api\/rigs\/[^/]+\/spec\.json$/.test(path)
+  && Boolean(entry?.error) && ![404, 405, 410, 501].includes(entry.status);
+// Supplemental diagnostics must not replace an HTTP result or interrupt follow-up reads.
+function optionalDiagnostic(value) {
+  if (value == null) return "";
+  try { return errorDiagnostic(value).trim(); } catch (_) { return ""; }
+}
 import { rigLayoutAppearance, rigLayoutCardState, rigLayoutCard, keepRigLayout, finishRigLayoutRestore, RESTORE_AFTER_MS, restoreLayoutOn } from "./rig-layout-notice.js";
 import { installHerdrTransport } from "./rig-openrig-wire.js";
 import { gatedFetch, gatedExec, gatedHc, gatedRun, gatedConnect, observeConfig, rethrowGate, gatedOperation, gatedOperationOrRefusal, numberedConfigReads, gateSameConfig } from "./rig-gate.js";
@@ -87,6 +94,7 @@ import {allSeatsView} from './rig-all-seats-view.js';
 import {HostedMembersReader,assistantsForRig,assistantTarget,assistantWord,assistantSentence,assistantForNeed,assistantOwner,terminalAttention} from './rig-connected-assistants.js';
 import {assistantGroup} from './rig-connected-assistants-view.js';
 import { normalizeRunningGraph, runningGraphTopology, graphActivityOf } from "./rig-graph-state.js";
+import { graphWindowKey, normalizeGraphWindow } from "./rig-graph-window.js";
 import { GraphWorkCache } from "./rig-graph-work.js";
 import { pageViewKind, pageViewOptions, selectedPageView, entryWithPageView, compactLocationCrumbs, visiblePageTabs, pageSectionChoices } from "./rig-page-nav.js";
 import { readRigSpecPreview, groupSpecLibrary, rowHeadline, rowTitle, rowTip, rowText, rowIdOnly } from "./rig-lib.js";
@@ -520,6 +528,14 @@ export default class RigView extends View {
         if (!raw) return;
         const parsed = parseSidebarState(raw);
         let changed = false;
+        if(parsed.graphLayout&&!shared("rig.graphLayout")){
+          const entries=Object.entries(parsed.graphLayout).flatMap(([key,value])=>{
+            const state=normalizeGraphWindow(value);
+            return state?[[key,state]]:[];
+          });
+          setShared("rig.graphLayout",Object.fromEntries(entries));
+          changed=true;
+        }
         if (parsed.awayStates) {
           setShared("rig.away.states", { ...parsed.awayStates, ...cleanAwayStates(shared("rig.away.states"), { keepEmpty: true }) });
           changed = true;
@@ -663,10 +679,12 @@ export default class RigView extends View {
   hostWorkerLine(t,rig,view=`rig:${rig.name}`){
     // The ROW's connection (another box's rig shows its own view, never the first connection's); a connection no longer set up shows none.
     const cfg=rig?.conn?configOfConnection(this.config,rig.conn):this.activeConfig();if(!cfg)return null;
+    const displayId=rig?.id??encodeURIComponent(view);
+    const routing={conn:cfg.connectionId,...(rig?{rig:rig.name,rigId:rig.id}:{})};
     const progress=shared("rig.workerProgress");
     if(progress?.view===view&&progress.machine===cfg.daemonMachine
       &&rigOrigin(progress.daemonUrl)===rigOrigin(cfg.daemonUrl))
-      return div().id(`host-worker-progress-${rig.id}`).text_size(11.5).text_color(t.muted)
+      return div().id(`host-worker-progress-${displayId}`).text_size(11.5).text_color(t.muted)
         .child(`Updating ${view.startsWith("rig:")?`Workers · ${view.slice(4)}`:this.hostWorkerEntry(view,cfg)?.name??"worker view"}…`);
     const entry=this.hostWorkerEntry(view,cfg);if(!entry)return null;
     const pages=entry.pages.filter(page=>this.drawSpaces().some(space=>space.tabs?.some(tab=>tab.id===page.tab)));
@@ -677,14 +695,14 @@ export default class RigView extends View {
     const missing=other.map(m=>`${m.label} (${workerMissingReason(m.reason)})`).join(", ");
     const goneLine=gone?` ${counted(gone,"seat","seats")} left out: ${gone===1?"its":"their"} terminal server isn't answering.`:"";
     const message=`Worker view open here: ${pages.length} page${pages.length===1?"":"s"}.${details?` ${details}.`:""}${missing?` ${other.length} seat${other.length===1?"":"s"} not shown: ${missing}.`:""}${goneLine}${where}`;
-    return v_flex().id(`host-worker-${rig.id}`).gap(4)
+    return v_flex().id(`host-worker-${displayId}`).gap(4)
       .child(div().text_size(11.5).text_color(t.dim).child(message))
       .when(!!entry.paused,el=>el.child(div().text_size(11.5).text_color(t.working??t.muted).child("Couldn't refresh this view; tiles kept.")
-        .child(div().text_color(t.accent).cursor_pointer().tooltip("Try opening this rig's worker view again").child("Retry").on_click(()=>this.oneClick({kind:"open-view",view:entry.view,rig:rig.name,rigId:rig.id,conn:rig.conn},"open-view")))))
-      .child(h_flex().gap(8).flex_wrap().children(pages.map((page,index)=>div().id(`host-worker-page-${rig.id}-${index}`).tooltip(`Go to page ${index+1} of this rig's worker view`).text_size(11.5).text_color(t.accent).cursor_pointer()
+        .child(div().text_color(t.accent).cursor_pointer().tooltip("Try opening this worker view again").child("Retry").on_click(()=>this.oneClick({kind:"open-view",view:entry.view,...routing},"open-view")))))
+      .child(h_flex().gap(8).flex_wrap().children(pages.map((page,index)=>div().id(`host-worker-page-${displayId}-${index}`).tooltip(`Go to page ${index+1} of this worker view`).text_size(11.5).text_color(t.accent).cursor_pointer()
         .child(`Show page ${index+1}`).on_click(()=>{if(spaces().some(s=>s.id===entry.space&&s.tabs?.some(tab=>tab.id===page.tab))){run("space.select",{id:entry.space});run("tab.select",{id:page.tab});}}))))
       .child(div().text_size(11.5).text_color(t.accent).cursor_pointer().tooltip("Change how long a quiet tile stays before herdrig prunes it").child(`herdrig prune: ${entry.pruneMs?Math.round(entry.pruneMs/60000)+"m":"off"}…`)
-        .on_click(()=>this.menu({kind:"following",target:entry.view,name:entry.name,rig:rig.name,rigId:rig.id,conn:rig.conn,enabled:entry.following,pruneAfterMs:entry.pruneMs||null})));
+        .on_click(()=>this.menu({kind:"following",target:entry.view,name:entry.name,...routing,enabled:entry.following,pruneAfterMs:entry.pruneMs||null})));
   }
   caps() {
     if ((this.config?.connections ?? []).length > 1) {
@@ -1363,9 +1381,10 @@ export default class RigView extends View {
           let data = null; try { data = stampConnection(JSON.parse(body), cfg?.connectionId); } catch (_) { data = body; }
           // onData runs here, after the await: outside render, so it may create view state (an EditorState).
           if (r.ok && onData) onData(data);
+          const diagnostic = r.ok ? "" : optionalDiagnostic(data?.error);
           finish(r.ok
             ? { ok: true, data, status: r.status, ...(path.startsWith("/api/queue/list?") && { queuePage: queueListPage(r) }) }
-            : { ok: false, error: `GET ${path} → ${r.status}${data?.error ? `: ${errorDiagnostic(data.error)}` : ""}`, status: r.status, errorData: data });
+            : { ok: false, error: `GET ${path} → ${r.status}${diagnostic ? `: ${diagnostic}` : ""}`, status: r.status, errorData: data });
         } catch (e) { if (epoch === (this.cacheEpoch ?? 0)) { const failure = plainError(e); finish({ ok: false, error: failure.text, errorDetail: failure.detail }); } }
         if (answerChanged) this.noteAnswer(cx);
       };
@@ -2236,8 +2255,7 @@ export default class RigView extends View {
     // refresh re-reads nothing extra, as before; without one, at most once per live refresh.
     const ownHealth = !this.attentionFromSidebar || this.attentionFromSidebar !== this.activeConnId();
     const cache=this.cache;
-    const retrySpec=path=>Boolean(cache[path]?.error)&&![404,405,410,501].includes(cache[path].status);
-    markStale(cache, (path) => (seatStatus && seatStatusRead(path)) || path==='/api/config/ui.timezone' || (ownHealth && path === '/healthz') || path.startsWith('/api/views/execution?') || (path.startsWith("/api/rigs")&&(!path.endsWith("/spec.json")||retrySpec(path))) || path.startsWith("/api/attention") || path.startsWith("/api/health") || path.startsWith("/api/native-seats") || path.startsWith("/api/queue") || path.startsWith("/api/gateway"));
+    markStale(cache, (path) => (seatStatus && seatStatusRead(path)) || path==='/api/config/ui.timezone' || (ownHealth && path === '/healthz') || path.startsWith('/api/views/execution?') || (path.startsWith("/api/rigs")&&(!path.endsWith("/spec.json")||retrySpecExport(path, cache[path]))) || path.startsWith("/api/attention") || path.startsWith("/api/health") || path.startsWith("/api/native-seats") || path.startsWith("/api/queue") || path.startsWith("/api/gateway"));
   }
 
   /** The sidebar doesn't mirror handoff history, workflow execution or request detail. Keep those shown-page reads live without polling full attention. */
@@ -2250,9 +2268,10 @@ export default class RigView extends View {
     if(last===undefined){this.unmirroredAt[conn]=now;return;}
     if(now>=last&&now-last<60000)return;
     this.unmirroredAt[conn]=now;
-    const matches=path=>seatStatusRead(path)||path==='/api/health'||path==='/api/health?status=cleared'||/^\/api\/rigs\/[^/]+\/graph$/.test(path)||path.startsWith('/api/views/execution?')||path.startsWith('/api/queue/recent-transitions?')||path.startsWith('/api/queue/hosted-members:')||(/^\/api\/queue\/[^/?]+$/.test(path)&&path!=='/api/queue/attention-aggregate');
-    if(!Object.keys(this.cache).some(matches))return;
-    markStale(this.cache,matches);cx.notify();
+    const cache = this.cache;
+    const matches=path=>retrySpecExport(path, cache[path])||seatStatusRead(path)||path==='/api/health'||path==='/api/health?status=cleared'||/^\/api\/rigs\/[^/]+\/graph$/.test(path)||path.startsWith('/api/views/execution?')||path.startsWith('/api/queue/recent-transitions?')||path.startsWith('/api/queue/hosted-members:')||(/^\/api\/queue\/[^/?]+$/.test(path)&&path!=='/api/queue/attention-aggregate');
+    if(!Object.keys(cache).some(matches))return;
+    markStale(cache,matches);cx.notify();
   }
 
   /** One rig as a block: header with status counts, action bar, health banner, Edges, then pods as lines of seat chips.
@@ -2303,7 +2322,7 @@ export default class RigView extends View {
     const target = { kind: "rig", rig: rig.name, rigId: rig.id, conn: rig.conn, lifecycle };
     const operatorDisabled = rigOperatorDisabled(this.config, this.sharedOnce, target);
     if (operatorDisabled) target.operatorDisabled = true;
-    const canResume = !operatorDisabled && knownLifecycle && (stoppedRig || lifecycle !== "running");
+    const canResume = canOfferRigResume(this.config, this.sharedOnce, target) && knownLifecycle && (stoppedRig || lifecycle !== "running");
     const viewTarget = { kind: "rig", rig: rig.name, rigId: rig.id, conn: rig.conn, view: `rig:${rig.name}` };
     const dialog = (step, height) => this.open({ mod: MOD_IDS.menu, kind: "dialog", width: 460, height, props: { target, step } });
     const more = () => this.moreButton(t, `rig-more-${rig.id}`, () => this.menu(target));
@@ -2397,6 +2416,7 @@ export default class RigView extends View {
           const graphGot = this.read(cx, graphPath);
           const graphView=this.graphFor(`running:${rig.id}`);
           const graphConn=this.activeConnId();
+          const windowKey=graphWindowKey(graphConn,rig.id);
           let topologyChanged=false;
           if(graphGot.data&&graphView.publicData!==graphGot.data){
             const topology=runningGraphTopology(graphGot.data);
@@ -2420,6 +2440,15 @@ export default class RigView extends View {
             id:`rig-graph-${rig.id}`,assets:ASSETS,running:true,reducedMotion:this.config?.reducedMotion===true,
             events:graphActivityOf(shared,this.activeConnId())?.origin===this.activeConfig()?.daemonUrl?graphActivityOf(shared,this.activeConnId()).events:[],
             workRows:work.rows,workReady:work.received===true,
+            windowKey,windowState:normalizeGraphWindow(shared("rig.graphLayout")?.[windowKey]),pageHeight:this.pageHeight,
+            onWindowChange:(raw,live)=>{
+              const value=normalizeGraphWindow(raw),layouts={...shared("rig.graphLayout")};
+              if(value)layouts[windowKey]=value;
+              else delete layouts[windowKey];
+              setShared("rig.graphLayout",layouts);
+              this.persistStatePatch(live,{graphLayoutChange:{key:windowKey,value}});
+              live.notify();
+            },
             open:s=>this.push({section:"topology",kind:"seat",rig:rig.name,rigId:rig.id,conn:rig.conn,name:s.lid}),
             menu:s=>this.menu({...s.node,kind:"seat",session:s.session,rig:rig.name,rigId:rig.id,conn:rig.conn,logicalId:s.lid,status:model.seats.find(m=>m.session===s.session)?.status??s.node?.status}),
           }));if(work.error)body.push(this.dim(t,`Work lines couldn't refresh: ${work.error}${work.rows.length?' (showing the last read)':''}`));}
@@ -4269,7 +4298,10 @@ export default class RigView extends View {
       rename: async (id, name) => {
         const res = await post(`/api/specs/library/${encodeURIComponent(id)}/rename`, { headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
         let data; try { data = JSON.parse(await res.text()); } catch (e) { data = rethrowGate(null)(e); }
-        if (!res.ok) throw new Error(`The copy was made but couldn't be renamed${data?.error ?? data?.message ? `: ${errorDiagnostic(data?.error ?? data?.message)}` : ` (error ${res.status}).`}`);
+        if (!res.ok) {
+          const detail = optionalDiagnostic(data?.error ?? data?.message);
+          throw new Error(`The copy was made but couldn't be renamed${detail ? `: ${detail}` : ` (error ${res.status}).`}`);
+        }
         return data?.entry ?? null;
       },
     };
@@ -4770,6 +4802,9 @@ export default class RigView extends View {
       cx?.stop_propagation?.();
       this.oneClick({ kind: "open-view", view: viewKey, plan: preview.data?.planId, rig: rigName, rigId: rigEntry?.id ?? null, conn: rigEntry?.conn ?? this.activeConnId() }, "open-view", `open-view-${viewKey}`);
     };
+    const resumeTarget = { kind: "rig", rig: rigName, rigId: rigEntry?.id ?? null, conn: rigEntry?.conn ?? this.activeConnId(), lifecycle: rigEntry?.lifecycleState ?? rigEntry?.lifecycle ?? "stopped" };
+    const stopped = opened.length === 0 && Boolean(rigName) && Boolean(normalized.rigStopped);
+    const canResume = stopped && canOfferRigResume(this.config, this.sharedOnce, resumeTarget);
     const doResume = (_e, cx) => {
       cx?.stop_propagation?.();
       if (!rigName) return;
@@ -4779,21 +4814,24 @@ export default class RigView extends View {
         width: 460,
         height: 380,
         props: {
-          target: { kind: "rig", rig: rigName, rigId: rigEntry?.id ?? null, conn: rigEntry?.conn ?? this.activeConnId(), lifecycle: rigEntry?.lifecycleState ?? rigEntry?.lifecycle ?? "stopped" },
+          target: resumeTarget,
           step: { action: "resume", confirm: true },
         },
       });
     };
     const openWrapperId = isFirstExpanded ? "open-view" : `open-view-wrap-${viewKey}`;
     const pagePrefix = isFirstExpanded ? "page" : `page-${viewKey}`;
-    const workerLine=this.hostWorkerLine(t,rigEntry??{id:encodeURIComponent(viewKey),name:viewKey},viewKey);
+    const workerLine=this.hostWorkerLine(t,rigEntry,viewKey);
     return v_flex().gap(8)
       .when(!!workerLine,el=>el.child(workerLine))
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(this.dim(t, `${opened.length} attachable · ${absent.length} absent${degraded.length ? ` · ${degraded.length} degraded` : ""} · ${pages.length} page${pages.length===1?"":"s"}`))
         .child(div().flex_1())
-        .when(opened.length === 0 && Boolean(rigName) && Boolean(normalized.rigStopped), (el) => el.child(
+        .when(canResume, (el) => el.child(
           this.button(t, `resume-terminal-rig-${rigName}`, "Rig is stopped · Resume…", doResume, { primary: true, small: true, iconName: "rig-play", tip: `Resume ${rigName} so this view can open: asks first` }),
+        ))
+        .when(stopped && !canResume, (el) => el.child(
+          this.plain(t, "Rig is stopped", `stopped-terminal-rig-${rigName}`).text_size(12).text_color(t.dim),
         ))
         .child(div().id(openWrapperId).tooltip(openReason ?? "Open this worker view").on_click((_e, cx) => { if (!openReason) doOpen(_e, cx); }).child(
           this.button(t, `open-view-${viewKey}`, caps.hostWorkerViews?"Worker view":"Open", doOpen, { primary: opened.length > 0, small: true, iconName: "rig-view", disabled: !!openReason, tooltip: openReason, tip: "Open this worker view", actionKey: "open-view", conn: rigEntry?.conn ?? this.activeConnId() }),
@@ -4928,6 +4966,7 @@ export default class RigView extends View {
           return serializeSidebarState(prev ?? "{}", {
             open: shared("rig.open.page") ?? parsed.open ?? {},
             order: shared("rig.order") ?? parsed.order ?? {},
+            graphLayoutChange: patch.graphLayoutChange,
             awayStates: multiAway ? mergedAway : undefined,
             lastSeenNeedsAt: targetConn === primary && patch.lastSeenNeedsAt !== undefined ? patch.lastSeenNeedsAt : (shared("rig.lastSeenNeedsAt") ?? parsed.lastSeenNeedsAt),
             needsView: patch.needsView !== undefined ? patch.needsView : (shared("rig.needsView") ?? parsed.needsView),
@@ -4935,7 +4974,7 @@ export default class RigView extends View {
             lastActiveModeApplicationId: targetConn === primary && patch.lastActiveModeApplicationId !== undefined ? patch.lastActiveModeApplicationId : (shared("rig.lastActiveModeApplicationId") ?? parsed.lastActiveModeApplicationId),
           });
         } });
-        this.sayStateSave(error);
+        this.sayStateSave(error,patch.graphLayoutChange?"the Rig graph layout":undefined);
         try { cx.notify(); } catch (_) { /* no view left to redraw */ }
       } finally { finish(); }
     }, { owner: null });
@@ -4943,9 +4982,9 @@ export default class RigView extends View {
   }
 
   /** A state save that could not be done is said once per distinct message (the same failure on every later save is not said again), and a save that works clears it. */
-  sayStateSave(error) {
+  sayStateSave(error,subject="the Needs view and what you last saw") {
     if (!error) { this.stateSaveSaid = null; return; }
-    const body = stateSaveFailure("the Needs view and what you last saw", error);
+    const body = stateSaveFailure(subject, error);
     if (this.stateSaveSaid === body) return;
     this.stateSaveSaid = body;
     notify({ title: "OpenRig", level: "warning", body });
@@ -5322,6 +5361,10 @@ export default class RigView extends View {
 
   /** Needs-You rows: a click opens the Decision Card in place (`shared("rig.open.page")`, `needs:<id>`, so the palette and the
    *  sidebar agree); right-click is the menu. A palette filter narrows them, as it does a table. */
+  nativeRecoveryLabel(target) {
+    return canOfferRigResume(this.config, this.sharedOnce, target) ? "Relaunch / Resume…" : "Relaunch…";
+  }
+
   needRows(t, cx, idPrefix, list, perspective = null, refusedStubs = []) {
     if (idPrefix === "needs") return this.requestRows(t, cx, list, perspective, refusedStubs);
     const f = this.filter?.toLowerCase();
@@ -5360,7 +5403,7 @@ export default class RigView extends View {
         const dismissedTone = this.selectedUpdate?.id === n.id ? t.muted : t.dim;
         const rowTheme = n.dismissed ? { ...t, muted: dismissedTone, dim: dismissedTone } : t;
         const actionLabel = n.native
-          ? "Relaunch / Resume…"
+          ? this.nativeRecoveryLabel(n)
           : n.verb === "approve"
             ? "Respond" // the list has no queue row: opening the card decides between a request and a decision
             : n.reply === "resolve"
@@ -5613,7 +5656,7 @@ export default class RigView extends View {
         : this.openCheckedQueueRow(check, checkRows, check.conn);
       actions.push(action("open-row", label, () => openRow(), { primary: true, tip: seat ? `Open ${seat.name}'s page and queue; this check closes once ${seat.name} claims the rows.` : "Act on the row itself; this check then closes." }));
     }
-    else if (n.native) actions.push(action("resume", "Relaunch / Resume…", () => this.menu(n), { primary: true }));
+    else if (n.native) actions.push(action("resume", this.nativeRecoveryLabel(n), () => this.menu(n), { primary: true }));
     else if (qState.totalCount && verb) {
       for (const q of qState.questions) {
         if (q.answered) continue;
@@ -6421,10 +6464,10 @@ export default class RigView extends View {
           const failedLeg = refreshLegs.find((l) => l && (l.ok === false || l.error || l.status === "failed" || l.status === "unreachable"))
             ?? hostEntries.find((h) => h && (h.ok === false || h.error || h.status === "unreachable" || h.status === "failed"));
           if (failedLeg) {
-            const detail = failedLeg.error ?? failedLeg.reason ?? failedLeg.status ?? null;
+            const detail = optionalDiagnostic(failedLeg.error ?? failedLeg.reason ?? failedLeg.status);
             say({
               ok: false,
-              text: detail ? `Refreshed (some hosts/providers failed: ${errorDiagnostic(detail)}).` : "Refreshed (some hosts/providers failed).",
+              text: detail ? `Refreshed (some hosts/providers failed: ${detail}).` : "Refreshed (some hosts/providers failed).",
             });
           } else {
             say({ ok: true, text: "Refreshed." });
@@ -7151,7 +7194,7 @@ export default class RigView extends View {
         : svg(icon(s.ok ? "check" : "rig-alert")).size(12).flex_none().text_color(s.ok ? t.working : t.blocked))
       .child(div().min_w(0).truncate().text_size(12).text_color(s.ok === false ? t.blocked : t.muted).when(Boolean(words.text), (el) => el.tooltip(words.text)).child(words.text))
       .when(s.ok === false,el=>el.child(this.copyButton(t,words.detail,`status-error-${s.id}`,"error details")))
-      .when(s.ok === false && Boolean(s.canResume && s.rig), (el) => el.child(
+      .when(s.ok === false && Boolean(s.canResume && s.rig) && canOfferRigResume(this.config, this.sharedOnce, s), (el) => el.child(
         this.button(
           t,
           `status-resume-${s.rig}`,
@@ -7459,7 +7502,7 @@ export default class RigView extends View {
       .when(entry?.section==='system'&&entry.subview==='config',el=>el.key_context('HerdrigSettings')
         .on_action('herdrig_settings_next',(_e,ctx)=>{if(this.configPanel?.tabControl(false,ctx))ctx.stop_propagation();})
         .on_action('herdrig_settings_previous',(_e,ctx)=>{if(this.configPanel?.tabControl(true,ctx))ctx.stop_propagation();}))
-      .on_size_change((size,cx)=>{if(size.width>0&&this.pageWidth!==size.width){this.pageWidth=size.width;cx.notify();}})
+      .on_size_change((size,cx)=>{if(size.width>0&&(this.pageWidth!==size.width||this.pageHeight!==size.height)){this.pageWidth=size.width;this.pageHeight=size.height;cx.notify();}})
       // A click outside text takes the page keyboard, so Esc and Backspace work after it.
       .on_mouse_down("left", () => {this.configPanel?.clearSelection();this.handle.focus();})
       .on_key_down((e, cx) => {

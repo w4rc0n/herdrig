@@ -4,7 +4,7 @@ Herdrig brings OpenRig into the Herdr window: a sidebar with six collapsible bra
 specs, scopes, terminals, needs-you items and system state. Single-click selects a row; double-click or Enter opens
 its rig space or graphical page. The Page and the TUI are pop-outs of the sidebar.
 
-Version: v0.5.19
+Version: v0.5.20
 
 For reduced motion, add `"reducedMotion": true` to `<appHome>/openrig/config.json`. Status changes stay calm,
 graphs skip their entrance, handoff routes light briefly then turn off without fading, persistent work lines stay
@@ -408,7 +408,7 @@ need a later restart, and Herdrig never restarts the daemon. Other actions run a
 
 **Blocks.** Four self-contained GUI mods, each a folder in `mods/` with its own `main.js`, `mod.json`, the shared
 helpers reachable from its imports, and 41 `rig-*.svg` icons. The packaged JavaScript/CommonJS file counts are
-56 for `rig`, 72 for `rig-view`, 38 for `rig-palette`, and 50 for `rig-menu`; shared files outside a mod's import
+56 for `rig`, 74 for `rig-view`, 38 for `rig-palette`, and 50 for `rig-menu`; shared files outside a mod's import
 closure are not copied there. `rig-link` has `link.js`, `mod.json`, and 12 packaged JavaScript files in total (no SVGs),
 and `rig-spaces` contains three packaged JavaScript files and three SVGs, Herdr's own Spaces list with rig marks (below).
 This repository ships these six mods (five are installed on Herdr versions before 0.1.17 or with `--no-links`):
@@ -503,8 +503,8 @@ including `TMUX_PANE` so the CLI cannot infer a sender from the pane that launch
 database selection, uses the configured home when supplied, and clears inherited home and bearer credentials for
 an isolated connection before applying its configured values. With a click, **Start OpenRig** runs
 `rig daemon start`. It **reads** `<appHome>/openrig/config.json` (optional: the person's OpenRig name),
-`<appHome>/openrig/state.json` (your saved sidebar folds, sibling order, `needsView`, `lastSeenNeedsAt`, and mode
-application IDs), and the spec/slice files you open in its file viewer (`SPEC.md`, `PROGRESS.md` and similar, from the
+`<appHome>/openrig/state.json` (your saved sidebar folds, sibling order, `needsView`, `lastSeenNeedsAt`, mode
+application IDs, and per-rig graph layouts (`graphLayout`)), and the spec/slice files you open in its file viewer (`SPEC.md`, `PROGRESS.md` and similar, from the
 folders OpenRig reports). It **writes** `<appHome>/openrig/state.json` and the user spec files you edit and save
 in its spec editor (only local user spec folders or separately approved remote folders; built-in specs are not editable).
 It also **reads** `<appHome>/layouts/<name>.json` to discover old provider views,

@@ -734,7 +734,7 @@ export default class RigPalette extends View {
       cx.notify();
       return true;
     }
-    const { rig, seat } = hit;
+    const { rig, seat, conn } = hit;
     this.open({
       mod: MOD_IDS.menu,
       kind: "dialog",
@@ -745,7 +745,7 @@ export default class RigPalette extends View {
         target: {
           kind: "seat",
           rig: rig.name,
-          rigId: rig.id, conn: rig.conn,
+          rigId: rig.id, conn: conn ?? rig.conn,
           session: seat.session,
           logicalId: seat.logicalId,
           runtime: seat.runtime,

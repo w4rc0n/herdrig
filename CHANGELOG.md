@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.20
+
+Rearrange, zoom, and pan the running Rig graph with per-rig saved layouts, keep Resume and recovery on the right OpenRig, and keep worker views pinned to their selected rig and connection.
+
+- **Active work and three-line cards on the Rig graph:** working tasks pulse along their route—both between seats and from the lead down into each pod—and new handoffs carry a brief packet along the route (under reduced motion, handoff lines still hold briefly without fading). Lines go dashed and dim after a seat sits idle while the seat card keeps its task count, busy multi-pod hubs fold into a clickable `← N seats` tag, and seat cards now give the model name its own third line so long model names stay readable.
+- **Rearrange, zoom, and pan the running Rig graph:** drag pods and seat chains into slots (or use Move commands) to arrange a running rig's graph the way you work; OpenRig keeps the rig itself, and Herdr remembers the layout per rig with **Custom layout · Reset** and Undo. Zoom in or out (`−`, zoom %, `+`, **Fit**), pan with scrollbars, and resize the graph viewport and columns. When active work cannot draw a direct link (for example in overflowed, wrapped-row, or narrow layouts), the target seat card highlights its border so active work stays visible.
+- **Resume and recovery stay on the right OpenRig:** Terminal Preview, open-view status, and Needs recovery hide **Resume** when OpenRig was started with its operator turned off on purpose while keeping the stopped status visible. Rig-space restore plans read from the space's own OpenRig, and **Resume** requires a current connection that owns the rig. Temporary spec-export failures retry while the sidebar is fresh, and copy confirmations and usage-refresh notices stay readable when OpenRig returns malformed error details.
+- **Worker views stay on the selected rig and connection:** opening or focusing a worker view keeps the selected rig and OpenRig connection when rig names overlap, and a machine approval continues opening the same rig even if its name changes while you decide. Existing worker views, including slice and mission views and archived rigs with no live rig row, keep working and can still be unfollowed. If a follow or prune names a different rig, Herdrig refuses rather than switching the view.
+- **Stricter routing, palette, and Needs resolution:** palette **Change model** passes the resolved sole-connection ID for legacy unstamped rows, `tab recent` and `tab overview` never reuse another OpenRig's Rig card, queued page opens re-check explicit rig IDs before opening, immediate routing refusals leave navigation history untouched, bare pod ambiguity suggests a rig-ID qualifier when another rig's ID matches a rig name, and nested Needs recovery findings continue resolving their own rig hints after a connection-only inner target.
+
 ## v0.5.19
 
 A cleaner, centered Rig graph that keeps your rig's own pod order and puts open task counts on seat cards, plus clearer compaction errors and connection-scoped rig routing across Herdrig.

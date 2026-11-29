@@ -1,4 +1,6 @@
 // Pure geometry for the rig graph. Both saved specs and running rigs use this layout.
+import {reconcileGraphOrder} from "./rig-graph-drag.js";
+
 export const CARD_W=168, CARD_H=50, CARD_GAP=12, POD_PAD=10, POD_HEAD=26, POD_GAP=16;
 export const MARGIN=16, LANE=6, CH_BASE=20, CH_EMPTY=28, GUTTER_GAP=12, DENSE=12;
 const hierarchy=new Set(["delegates_to","spawned_by"]);
@@ -350,11 +352,11 @@ export function graphColumnModel(graph) {
   return { top, headings, links, podOf, observers: new Map([...observers].map(([seat, incoming]) => [seat, incoming.size])) };
 }
 
-const COLUMN_WIDTH = 208, COLUMN_CARD = 188, COLUMN_CARD_H = 52, COLUMN_CARD_GAP = 10;
+const COLUMN_WIDTH = 208, COLUMN_CARD = 188, COLUMN_CARD_H = 66, COLUMN_CARD_GAP = 10;
 
-function columnHeaderHeight(pod,width) {
+function columnHeaderHeight(pod,width,padding) {
   const countWidth=(String(pod.seats.length).length+6)*6.7;
-  const budget=Math.max(12,width-20-8-countWidth);
+  const budget=Math.max(12,width-padding-8-countWidth);
   const words=String(pod.label??pod.id).trim().split(/\s+/u);
   let lines=1,used=0;
   for(const word of words){
@@ -404,7 +406,32 @@ const compareColumnLinks = (a,b)=>a.span-b.span||a.a.col-b.a.col||a.b.col-b.b.co
 
 const columnRouteKey=edge=>JSON.stringify([edge.from,edge.to,edge.kind,Boolean(edge.workOnly)]);
 
-function columnRoutePlan(links, positions, seatIndices, narrow, excluded) {
+function foldColumnHubs(links, podOf, activeLinks){
+  const hidden=new Set(), tags=new Map();
+  for(const incoming of [true,false]){
+    const groups=new Map();
+    for(const edge of links){
+      const [seat,peer]=incoming?[edge.to,edge.from]:[edge.from,edge.to];
+      if(hidden.has(edge)||edge.kind!=="delegates_to"||seat.startsWith("pod:")||peer.startsWith("pod:")
+        ||podOf(seat)===podOf(peer))continue;
+      if(!groups.has(seat))groups.set(seat,new Map());
+      const peers=groups.get(seat);
+      if(!peers.has(peer))peers.set(peer,[]);
+      peers.get(peer).push(edge);
+    }
+    for(const [seat,peers] of groups){
+      if(peers.size<4||new Set([...peers.keys()].map(podOf)).size<2)continue;
+      if(!tags.has(seat))tags.set(seat,[]);
+      tags.get(seat).push({peer:seat,incoming,count:peers.size});
+      for(const edges of peers.values())for(const edge of edges){
+        if(!activeLinks.has(JSON.stringify([edge.from,edge.to])))hidden.add(edge);
+      }
+    }
+  }
+  return {links:links.filter(edge=>!hidden.has(edge)),tags};
+}
+
+function columnRoutePlan(links, positions, seatIndices, narrow, excluded, activeLinks, railSeats) {
   const tags = new Map(), planned = [], gaps = new Map(), ports = new Map();
   const add = (map, key, value) => {
     if (!map.has(key)) map.set(key, []);
@@ -420,7 +447,7 @@ function columnRoutePlan(links, positions, seatIndices, narrow, excluded) {
     return a && b && a.pod === b.pod && a.columns === 1 && b.index === a.index + 1;
   };
   const positionOf = ref => positions.get(seatIndices.get(ref)?.pod ?? (typeof ref === "string" && ref.startsWith("pod:") ? ref.slice(4) : null));
-  const routes = links.flatMap(edge => {
+  const routes = links.flatMap((edge,order) => {
     const a = positionOf(edge.from), b = positionOf(edge.to);
     if (!a || !b || edge.from === edge.to) return [];
     if (chain(edge)) {
@@ -428,15 +455,27 @@ function columnRoutePlan(links, positions, seatIndices, narrow, excluded) {
       return [];
     }
     if (a === b) { tag(edge); return []; }
-    if (narrow||a.row !== b.row||excluded===null||excluded.has(columnRouteKey(edge))) { tag(edge); return []; }
+    if (narrow||a.row !== b.row||excluded===null||excluded.size&&excluded.has(columnRouteKey(edge))) { tag(edge); return []; }
     const right = b.col > a.col, span = Math.abs(a.col - b.col);
     const startGap = right ? a.col : a.col - 1, endGap = right ? b.col - 1 : b.col;
-    return [{ edge, a, b, right, span, startGap, endGap, type: span === 1 ? "hop" : "band" }];
+    const open=activeLinks.size>0&&activeLinks.has(JSON.stringify([edge.from,edge.to]));
+    return [{ edge, a, b, right, span, startGap, endGap, order, open, type: span === 1 ? "hop" : "band" }];
   });
-  // Reserve independent slots for every vertical run. Prefer true authored routes when capacity is exhausted.
-  routes.sort((a,b) => Number(Boolean(a.edge.workOnly)) - Number(Boolean(b.edge.workOnly))
-    || Number(a.type === "hop") - Number(b.type === "hop") || compareColumnLinks(a,b));
+  // Reserve tracks for open work, then neighbour hops, short spans and authored edge order.
+  routes.sort((a,b) => Number(b.open)-Number(a.open)
+    || Number(b.type==="hop")-Number(a.type==="hop") || a.span-b.span || a.order-b.order);
+  const bundles=new Map();
   for (const plan of routes) {
+    const bundleKey=plan.type==="band"?JSON.stringify([plan.edge.from,plan.b.row,plan.b.col]):null;
+    const trunk=bundleKey&&bundles.get(bundleKey);
+    const targetPort=JSON.stringify([plan.edge.to,!plan.right]);
+    if(trunk){
+      if((ports.get(targetPort)?.length??0)>=3){tag(plan.edge);continue;}
+      plan.targetPort=targetPort;
+      add(ports,targetPort,plan);
+      (trunk.branches??=[]).push(plan);
+      continue;
+    }
     const keys = [...new Set([plan.startGap,plan.endGap])].map(gap => `${plan.a.row}:${gap}`);
     const portKeys = [JSON.stringify([plan.edge.from,plan.right]),JSON.stringify([plan.edge.to,!plan.right])];
     if (keys.some(key => (gaps.get(key)?.length ?? 0) >= 2)
@@ -448,37 +487,69 @@ function columnRoutePlan(links, positions, seatIndices, narrow, excluded) {
     plan.gapKeys=keys;
     plan.portKeys=portKeys;
     planned.push(plan);
+    if(bundleKey)bundles.set(bundleKey,plan);
   }
   for(const plan of planned)if(plan.type!=="chain"){
-    const slot = key => {
+    const slot = (key,gap) => {
       const peers=gaps.get(key);
       if(peers.length===1)return 16;
-      if(peers[0].type!==peers[1].type)return plan.type==="hop"?10:22;
-      return peers[0]===plan?10:22;
+      const endpoint=p=>p.type==="hop"||p.endGap===gap?[p.b,p.edge.to]:[p.a,p.edge.from];
+      const [own,other]=[plan,peers.find(peer=>peer!==plan)].map(endpoint);
+      const preferred=own[0].col===gap?10:22;
+      if(own[0].col!==other[0].col)return preferred;
+      const above=(seatIndices.get(own[1])?.index??0)-(seatIndices.get(other[1])?.index??0);
+      return (above||peers.indexOf(plan)*2-1)<0?preferred:32-preferred;
     };
-    const port = key => {
-      const peers = ports.get(key), index = peers.indexOf(plan);
+    const port = (key,route=plan) => {
+      const peers = ports.get(key), index = peers.indexOf(route);
+      const [seat,right]=JSON.parse(key);
+      if(!right&&railSeats.has(seat))return 12*index;
       return peers.length <= 1 ? 0 : peers.length === 2 ? (index === 0 ? -6 : 6) : 6 * index - 3 * (peers.length - 1);
     };
-    plan.startSlot=slot(plan.gapKeys[0]); plan.endSlot=slot(plan.gapKeys.at(-1));
+    plan.startSlot=slot(plan.gapKeys[0],plan.startGap); plan.endSlot=slot(plan.gapKeys.at(-1),plan.endGap);
     plan.startPort=port(plan.portKeys[0]); plan.endPort=port(plan.portKeys[1]);
+    for(const branch of plan.branches??[])branch.endPort=port(branch.targetPort,branch);
   }
   return { tags, planned };
 }
 
 /** Centred rows in spec order. The slot allocator is bounded by the authored links, not by permutations of pods. */
-export function routeGraphColumns(graph, width, { model = graphColumnModel(graph), work = [] } = {}) {
-  return layoutGraphColumns(graph,width,model,work,new Set(),0);
+export function routeGraphColumns(graph, width, { model = graphColumnModel(graph), work = [], colW = COLUMN_WIDTH, order = null, frozen = null } = {}) {
+  return layoutGraphColumns(graph,width,model,work,colW,order,new Set(),0,frozen);
 }
 
-function layoutGraphColumns(graph,width,model,work,excluded,pass){
+export function graphHeadingWorkPath(layout,from,to){
+  const heading=layout.headings[0],s=layout.ent[from],t=layout.ent[to];
+  if(layout.narrow||!heading||!s||!t)return null;
+  const outgoing=from===heading.source;
+  if(!outgoing&&to!==heading.source)return null;
+  const seat=outgoing?t:s;
+  if(seat.pod.row!==1)return null;
+  const bracket=layout.brackets.find(b=>b.heading===heading&&b.row===seat.pod.row);
+  if(!bracket)return null;
+  const top=layout.ent["pod:"+heading.origin],stemX=top.x+top.w/2;
+  const railX=seat.pod.x+10,tickY=seat.y+seat.h/2-12;
+  const pts=simplifyGraphPoints([[stemX,top.y+top.h],[stemX,bracket.y],
+    [railX,bracket.y],[railX,tickY],[seat.x,tickY]]);
+  if(!outgoing)pts.reverse();
+  const edge={from,to,kind:"delegates_to",workOnly:true};
+  return {points:pts,plan:{e:{...edge,members:[edge]},s,t,pts,routePoints:pts,type:"heading-work"}};
+}
+
+function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,pass,frozen=null){
+  let width=viewportWidth;
   const narrow = width < NARROW_GRAPH;
   const noDelegation=!graph.edges.some(edge=>edge.kind==="delegates_to");
-  const ids = graph.pods.filter(pod => pod.id !== model.top);
+  const below = new Map(graph.pods.filter(pod => pod.id !== model.top).map(pod=>[pod.id,pod]));
+  const ids = reconcileGraphOrder([...below.keys()],order?.pods).map(id=>below.get(id));
   const top = graph.pods.find(pod => pod.id === model.top);
   const columns = narrow ? 1 : Math.max(1, Math.floor((width - 2 * MARGIN + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)));
   const rows = top ? [[top]] : [];
   for (let i = 0; i < ids.length; i += columns) rows.push(ids.slice(i, i + columns));
+  if (!narrow && rows.length) {
+    const longestRow = Math.min(columns, ids.length);
+    width = Math.max(width, 2 * MARGIN + longestRow * (colW + COLUMN_GAP) - COLUMN_GAP);
+  }
   const positions = new Map(), seatIndices = new Map(), localEdges = new Map();
   for(const edge of model.links) {
     const pod = model.podOf(edge.from);
@@ -488,17 +559,35 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
   }
   const topColumns = narrow ? 1 : Math.max(1, Math.floor((width - 4*MARGIN + COLUMN_CARD_GAP) / (COLUMN_CARD + COLUMN_CARD_GAP)));
   rows.forEach((row,rowIndex)=>row.forEach((pod,col)=>{
-    const seats=orderColumnSeats(pod,localEdges.get(pod.id) ?? [],pod===top?model.headings[0]?.source:null);
+    const members=new Map(pod.seats.map(seat=>[seat.lid,seat]));
+    const ordered=reconcileGraphOrder([...members.keys()],order?.seats?.[pod.id]).map(id=>members.get(id));
+    const seats=orderColumnSeats({...pod,seats:ordered},localEdges.get(pod.id) ?? [],pod===top?model.headings[0]?.source:null);
     const columns=pod===top&&!localEdges.has(pod.id)?Math.max(1,Math.min(topColumns,seats.length)):1;
     positions.set(pod.id,{row:rowIndex,col,seats,columns});
     seats.forEach((seat,index)=>seatIndices.set(seat.lid,{pod:pod.id,index,columns}));
   }));
+  const primaryHeading=model.headings[0];
+  const viaHeading=line=>primaryHeading&&(
+    (line.source===primaryHeading.source&&model.podOf(line.target)!==primaryHeading.origin)
+    ||(line.target===primaryHeading.source&&model.podOf(line.source)!==primaryHeading.origin));
+  const railSeats=new Set();
+  for(const line of work)if(viaHeading(line)){
+    const seat=line.source===primaryHeading.source?line.target:line.source;
+    if(!narrow&&positions.get(model.podOf(seat))?.row===1)railSeats.add(seat);
+  }
   const authored = new Set(model.links.map(edge => JSON.stringify([edge.from,edge.to])));
+  const activeLinks=new Set(work.map(line=>JSON.stringify([line.source,line.target])));
   const links = [...model.links, ...work.filter(line =>
-    !authored.has(JSON.stringify([line.source,line.target]))
+    !viaHeading(line)&&!authored.has(JSON.stringify([line.source,line.target]))
     &&!model.headings.some(heading=>heading.source===line.source&&heading.covered.has(line.target)))
     .map(line=>({from:line.source,to:line.target,kind:"delegates_to",workOnly:true}))];
-  const {tags,planned}=columnRoutePlan(links,positions,seatIndices,narrow,excluded);
+  const eligible=links.filter(edge=>!activeLinks.has(JSON.stringify([edge.from,edge.to]))
+    ||!viaHeading({source:edge.from,target:edge.to}));
+  const hubs=foldColumnHubs(eligible,model.podOf,activeLinks);
+  const {tags,planned}=frozen?{tags:frozen.tags,planned:[]}:columnRoutePlan(
+    hubs.links,positions,seatIndices,narrow,excluded,activeLinks,railSeats);
+  if(!frozen)for(const [seat,tagList] of hubs.tags)tags.set(seat,[...tagList,...(tags.get(seat)??[])]);
+
   const bands = rows.map(()=>[]);
   for(const plan of planned)if(plan.type==="band")bands[plan.a.row].push(plan);
   const ent=Object.create(null),pods=[],brackets=[],rowInfo=[];
@@ -506,7 +595,7 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
   for(const [ri,row] of rows.entries()){
     const [first]=row;
     const w=first===top&&!narrow?2*POD_PAD+positions.get(top.id).columns*(COLUMN_CARD+COLUMN_CARD_GAP)-COLUMN_CARD_GAP
-      :narrow?Math.max(1,width-2*MARGIN):COLUMN_WIDTH;
+      :narrow?Math.max(1,width-2*MARGIN):colW;
     const blockWidth=row.length*(w+COLUMN_GAP)-COLUMN_GAP, origin=(width-blockWidth)/2;
     const headingRows=model.headings.filter(h=>h.columns.some(id=>row.some(pod=>pod.id===id)));
     let bracketBottom=y;
@@ -534,11 +623,13 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
       bracketBottom=lineY+(narrow?4:14);
     }
     if(bracketBottom>y)y=bracketBottom+(narrow?0:4);
-    const headerHeight=Math.max(...row.map(pod=>columnHeaderHeight(pod,w)));
-    const cardH=narrow?CARD_H:COLUMN_CARD_H;
+    const hasRail=!narrow&&first!==top&&Boolean(primaryHeading);
+    const leftPad=hasRail?20:POD_PAD,rightPad=hasRail?6:POD_PAD;
+    const headerHeight=Math.max(...row.map(pod=>columnHeaderHeight(pod,w,leftPad+rightPad)));
+    const cardH=COLUMN_CARD_H;
     const cardGap=narrow?CARD_GAP:COLUMN_CARD_GAP;
-    const wCard=narrow?w-2*POD_PAD:COLUMN_CARD;
-    const cardHeight=seat=>cardH+(tags.has(seat.lid)?22:0);
+    const wCard=narrow?w-2*POD_PAD:first===top?COLUMN_CARD:colW-leftPad-rightPad;
+    const cardHeight=seat=>cardH+(tags.has(seat.lid)?19:0);
     const chunks=row.map(pod=>{
       const {seats,columns}=positions.get(pod.id), lines=[];
       for(let i=0;i<seats.length;i+=columns)lines.push(seats.slice(i,i+columns));
@@ -547,13 +638,13 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
     const h=headerHeight+Math.max(cardH,...chunks.map(lines=>lines.reduce((sum,line)=>sum+Math.max(...line.map(cardHeight))+cardGap,0)-cardGap))+POD_PAD;
     row.forEach((pod,col)=>{
       const x=origin+col*(w+COLUMN_GAP), {seats,columns}=positions.get(pod.id);
-      const box={...pod,seats,x,y,w,h,row:ri,col,cols:columns,headerHeight,columnLayout:true};
+      const box={...pod,seats,x,y,w,h,row:ri,col,cols:columns,headerHeight,leftPad,rightPad,columnLayout:true};
       pods.push(box);
       ent["pod:"+pod.id]={...box,isPod:true,pod:box};
       let cardY=y+headerHeight;
       chunks[col].forEach((line,prow)=>{
         line.forEach((seat,pcol)=>{
-          ent[seat.lid]={...seat,x:x+POD_PAD+pcol*(wCard+cardGap),y:cardY,w:wCard,h:cardHeight(seat),pod:box,prow,pcol};
+          ent[seat.lid]={...seat,x:x+leftPad+pcol*(wCard+cardGap),y:cardY,w:wCard,h:cardHeight(seat),pod:box,prow,pcol};
         });
         cardY+=Math.max(...line.map(cardHeight))+cardGap;
       });
@@ -566,13 +657,20 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
   }
   const plans=[], noFit=[];
   const turns=new Map();
-  const turn=(gap,plan,seat,offset)=>{
+  const reserveTurn=entry=>{
+    if(!turns.has(entry.key))turns.set(entry.key,[]);
+    turns.get(entry.key).push(entry);
+  };
+  const turn=(gap,plan,seat,offset,right)=>{
     const key=`${plan.a.row}:${gap}`;
     const prior=turns.get(key)??[];
     const y=seat.y+seat.h/2+offset;
     const occupied=prior.filter(t=>t.plan!==plan);
     const choices=[y,...occupied.flatMap(t=>[t.y+12,t.y-12])];
-    const fits=value=>value>=seat.y+12&&value<=seat.y+seat.h-12
+    const leftRail=!right&&railSeats.has(seat.lid);
+    const minimum=seat.y+(leftRail?seat.h/2:12);
+    const maximum=seat.y+seat.h-(leftRail?8:12);
+    const fits=value=>value>=minimum&&value<=maximum
       &&occupied.every(t=>Math.abs(t.y-value)>=12);
     const best=choices.filter(fits).sort((a,b)=>Math.abs(a-y)-Math.abs(b-y)||b-a)[0];
     return best===undefined?null:{key,plan,y:best};
@@ -585,28 +683,41 @@ function layoutGraphColumns(graph,width,model,work,excluded,pass){
       points=[[x,s.y+s.h],[x,t.y]];
     }else{
       const {right,a,startGap,endGap,startPort,endPort,startSlot,endSlot,bandY}=plan;
-      const aTurn=turn(startGap,plan,s,startPort),bTurn=turn(endGap,plan,t,endPort);
+      const aTurn=turn(startGap,plan,s,startPort,right),bTurn=turn(endGap,plan,t,endPort,!right);
       if(!aTurn||!bTurn){noFit.push(columnRouteKey(edge));continue;}
-      for(const entry of [aTurn,bTurn]){
-        if(!turns.has(entry.key))turns.set(entry.key,[]);
-        turns.get(entry.key).push(entry);
-      }
+      reserveTurn(aTurn);reserveTurn(bTurn);
       const portA=aTurn.y,portB=bTurn.y;
       const xA=right?s.x+s.w:s.x,xB=right?t.x:t.x+t.w;
-      const gapStart=rowInfo[a.row].x+(COLUMN_WIDTH+COLUMN_GAP)*startGap+COLUMN_WIDTH+startSlot;
-      const gapEnd=rowInfo[a.row].x+(COLUMN_WIDTH+COLUMN_GAP)*endGap+COLUMN_WIDTH+endSlot;
+      const row=rowInfo[a.row];
+      const gapStart=row.x+(row.w+COLUMN_GAP)*startGap+row.w+startSlot;
+      const gapEnd=row.x+(row.w+COLUMN_GAP)*endGap+row.w+endSlot;
       points=type==="hop"?[[xA,portA],[gapStart,portA],[gapStart,portB],[xB,portB]]
         :[[xA,portA],[gapStart,portA],[gapStart,bandY],[gapEnd,bandY],[gapEnd,portB],[xB,portB]];
     }
     const pts=simplifyGraphPoints(points);
     if(pts.length>=2)plans.push({e:{...edge,members:[edge]},s,t,pts,routePoints:pts,type});
+    for(const branch of plan.branches??[]){
+      const target=ent[branch.edge.to];
+      const end=turn(plan.endGap,plan,target,branch.endPort,!plan.right);
+      if(!end){noFit.push(columnRouteKey(branch.edge));continue;}
+      reserveTurn(end);
+      const entry=plan.right?target.x:target.x+target.w;
+      const branchPoints=simplifyGraphPoints([...points.slice(0,4),[points[3][0],end.y],[entry,end.y]]);
+      plans.push({e:{...branch.edge,members:[branch.edge]},s,t:target,pts:branchPoints,routePoints:branchPoints,type});
+    }
   }
   // Tags change card heights. Recompute with failed routes excluded, with a bounded fallback
   // to tags for cross-pod links if their new heights keep invalidating neighbouring turns.
-  if(noFit.length)return layoutGraphColumns(graph,width,model,work,pass<2?new Set([...excluded,...noFit]):null,pass+1);
+  if(noFit.length)return layoutGraphColumns(graph,viewportWidth,model,work,colW,order,pass<2?new Set([...excluded,...noFit]):null,pass+1);
+  if(!frozen)for(const line of work){
+    if(!viaHeading(line))continue;
+    const route=graphHeadingWorkPath({headings:model.headings,brackets,narrow,ent},line.source,line.target);
+    if(route)plans.push(route.plan);
+  }
   const noticeHeight=noDelegation&&rows.length===1?19:0;
-  return {pods,ent,brackets,narrow,headings:model.headings,observers:model.observers,tags,width,height:y+MARGIN+noticeHeight,
-    plans,columnLayout:true,noDelegation};
+  return {pods,ent,brackets,narrow,headings:model.headings,observers:model.observers,tags,width,
+    height:Math.max(y+MARGIN+noticeHeight,frozen?.height??0),
+    plans:frozen?.plans??plans,columnLayout:true,noDelegation};
 }
 
 export function countGraphRouteCollisions(plans,expired=null) {

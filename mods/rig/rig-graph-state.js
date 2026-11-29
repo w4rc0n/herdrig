@@ -2,6 +2,7 @@
 import {seatStatus} from "./rig-lib.js";
 import {LEGACY_CONNECTION_ID,perConnection,withConnection} from "./rig-connections.js";
 export const GRAPH_HOLD_MS=1600,GRAPH_FADE_MS=500,GRAPH_MAX_PATHS=8;
+const PACKET_MS=1100;
 export function runningGraphTopology(data){
   const nodes=Array.isArray(data?.nodes)?data.nodes:[],edges=Array.isArray(data?.edges)?data.edges:[];
   return JSON.stringify([
@@ -60,7 +61,7 @@ export class GraphMotion{
     schedule(Math.min(count*50+100,2000)+316,()=>{if(this.epoch!==epoch)return;this.entering=false;notify();});
   }
   leave(){this.epoch++;this.paths.clear();this.flashes.clear();this.generations.clear();this.entering=false;this.started=true;}
-  handoff(event,graph,pathFor,schedule,notify,{notifyStart=true,reducedMotion=false}={}){
+  handoff(event,graph,pathFor,schedule,notify,{notifyStart=true,reducedMotion=false,packets=false}={}){
     const identity=JSON.stringify([event.type,event.from,event.to,event.at]);if(this.seen.has(identity))return false;
     this.seen.add(identity);if(this.seen.size>256)this.seen.delete(this.seen.values().next().value);
     const seats=graph.pods.flatMap(p=>p.seats),source=seats.find(s=>s.session===event.from),target=seats.find(s=>s.session===event.to);
@@ -75,6 +76,30 @@ export class GraphMotion{
     if(target)this.flashes.set(target.lid,path);
     if(notifyStart)notify();
     const valid=()=>epoch===this.epoch&&this.generations.get(key)===version;
+    if(route&&packets&&this.paths.get(key)===path){
+      path.packet=true;
+      if(!reducedMotion){
+        const legs=route.points.slice(1).map(([x,y],i)=>Math.hypot(x-route.points[i][0],y-route.points[i][1]));
+        const length=legs.reduce((sum,leg)=>sum+leg,0);
+        let at=16;
+        path.packetIndex=0;
+        for(const [i,leg] of legs.entries()){
+          const duration=length>0?PACKET_MS*leg/length:0;
+          schedule(at,()=>{
+            if(!valid())return;
+            path.packetIndex=i+1;
+            path.packetDuration=duration;
+            notify();
+          });
+          at+=duration;
+        }
+        schedule(at,()=>{
+          if(!valid())return;
+          path.packetIndex=-1;
+          notify();
+        });
+      }
+    }
     schedule(GRAPH_HOLD_MS,()=>{if(!valid())return;path.fading=true;notify();});
     schedule(GRAPH_HOLD_MS+GRAPH_FADE_MS,()=>{if(!valid())return;if(this.paths.get(key)?.version===version)this.paths.delete(key);
       for(const lid of [source?.lid,target?.lid])if(this.flashes.get(lid)?.version===version)this.flashes.delete(lid);this.generations.delete(key);notify();});

@@ -1263,6 +1263,7 @@ export function rigOperatorDisabled(config, shared, target) {
   return state?.operatorDisabled === true;
 }
 export function canOfferRigResume(config, shared, target) {
+  if (target?.conn && !configOfConnection(config, target.conn)) return false;
   if (rigOperatorDisabled(config, shared, target)) return false;
   if (target?.rig === "kernel" && (config?.connections ?? []).length > 1 && !resolveKernelConn(config, shared, target)) return false;
   return true;
@@ -3340,10 +3341,10 @@ export function openOrFocusRigTab(host = {}, entry = null) {
       : (currentRig.rig ?? currentRig.key) === (fromRig.rig ?? fromRig.key)
   );
   const stays = onTab && (sameRig || !hasRig);
-  publish?.("rig.nav", navPush(read?.("rig.nav"), resolvedCurrent)); // the log of the last page opened anywhere; tabs don't draw from it
   // The tab the open came from: the clicking page's own tab, else the Rig tab on screen. A page that stays goes onto that tab only.
   const sourceTab = host.sourceTab ?? onScreenRigTab(host.spaces ?? environment.spaces, host.panes ?? environment.panes);
   if (stays) {
+    publish?.("rig.nav", navPush(read?.("rig.nav"), resolvedCurrent)); // record only when staying; routed opens record rig.nav in routeOpen after synchronous guards pass and rig.tabPages only once perform() accepts
     const config = host.currentConfig?.() ?? environment.currentConfig?.() ?? host.config ?? environment.config;
     const space = (((host.spaces ?? environment.spaces)?.()) ?? []).find((s) => (s?.tabs ?? []).some((t) => t?.id === sourceTab));
     pushTabPage({ shared: read, setShared: publish, panes: host.panes ?? environment.panes }, sourceTab, resolvedCurrent, { spaceConn: machineSpaceConn(config, space) });
@@ -4968,10 +4969,10 @@ export function resolveAskerSeat(asker, topology = [], conn = null, config = nul
 /** The rig a Needs-You item belongs to, for one rig == one space routing. Returns `{ rig, rigId, key, ambiguous }` or `null`. */
 export function needRigOf(item, topology = [], conn = null, items = null, seen = null, config = null) {
   if (!item || typeof item !== "object" || isHealthAttention(item) || item.criticalHealth) return null;
-  const scopedConn = conn ?? item.conn ?? null;
+  let scopedConn = conn ?? item.conn ?? null;
   const topo = Array.isArray(topology) ? topology : [];
   const adoption = connectionAdoption(topo, { conn: scopedConn, config });
-  const hasEligibleTopo = partitionRowsByConnection(topo, null, { conn: scopedConn, config }).eligible.length > 0;
+  let hasEligibleTopo = partitionRowsByConnection(topo, null, { conn: scopedConn, config }).eligible.length > 0;
   const withConn = (c) => (c ? { conn: c } : {});
   const matchRigRef = (ref, allowUnloaded = false, idOnly = false) => {
     const raw = typeof ref === "string" ? ref.trim() : "";
@@ -5016,7 +5017,12 @@ export function needRigOf(item, topology = [], conn = null, items = null, seen =
     if (targetEntry?.conn) sweepOwnerConn = targetEntry.conn;
     if (target && !visited.has(String(target.id ?? ""))) {
       const resolved = needRigOf(target, topo, targetEntry.conn ?? scopedConn ?? null, items, visited, config);
-      if (resolved) return resolved;
+      if (resolved && (resolved.ambiguous || resolved.rig || resolved.rigId || resolved.key)) return resolved;
+      if (resolved?.conn && !sweepOwnerConn) sweepOwnerConn = resolved.conn;
+    }
+    if (!scopedConn && sweepOwnerConn) {
+      scopedConn = sweepOwnerConn;
+      hasEligibleTopo = partitionRowsByConnection(topo, null, { conn: scopedConn, config }).eligible.length > 0;
     }
   }
   const isResolve = item.answer?.verb === "resolve" || item.reply === "resolve";
@@ -6365,7 +6371,7 @@ export function paletteRoute(res, top, topology = [], conn = null, config = null
     case "cross":
       return { entry: a.kind === "spec-of" ? { section: "specs", specOf: a.name, name: `spec of ${a.name}` } : { section: "topology", filter: a.name } };
     case "tab":
-      if (RIG_TABS.includes(a.tab) && rigCard) return { entry: { ...top, tab: a.tab } };
+      if (RIG_TABS.includes(a.tab) && topSameConn) return { entry: { ...top, tab: a.tab } };
       if (a.tab === "health") return { entry: { section: "system" } };
       if (a.tab === "yaml" && top?.section === "specs" && top?.id) return { entry: top };
       if (a.tab === "pulse") return { entry: { section: "topology", focus: "pulse" }, focus: "pulse" };
@@ -7224,6 +7230,7 @@ export function parseSidebarState(text) {
       }
     }
     const out = { open, order };
+    if(raw.graphLayout&&typeof raw.graphLayout==="object"&&!Array.isArray(raw.graphLayout))out.graphLayout=raw.graphLayout;
     if(raw.sidebarViews&&typeof raw.sidebarViews==='object'&&!Array.isArray(raw.sidebarViews))out.sidebarViews=cleanSidebarViews(raw.sidebarViews);
     if (["priority", "rig"].includes(raw.topologyView)) out.topologyView = raw.topologyView;
     if (raw.notifiedNeeds && typeof raw.notifiedNeeds === "object") {
@@ -7249,7 +7256,7 @@ export function parseSidebarState(text) {
 }
 
 /** Serialize `{ open, order, lastSeenNeedsAt, needsView, lastEndedModeApplicationId, lastActiveModeApplicationId }` into `<appHome>/openrig/state.json`, preserving any unrelated keys in `prevText`. */
-export function serializeSidebarState(prevText, { open = {}, order = {}, lastSeenNeedsAt, needsView, lastEndedModeApplicationId, lastActiveModeApplicationId, topologyView, sidebarViews, notifiedNeeds, notifiedNeedsByConnection, awayStates, operatorBannerChanges = [] } = {}) {
+export function serializeSidebarState(prevText, { open = {}, order = {}, lastSeenNeedsAt, needsView, lastEndedModeApplicationId, lastActiveModeApplicationId, topologyView, sidebarViews, notifiedNeeds, notifiedNeedsByConnection, awayStates, operatorBannerChanges = [], graphLayoutChange } = {}) {
   let base = {};
   try {
     const parsed = JSON.parse(String(prevText ?? "{}"));
@@ -7270,6 +7277,14 @@ export function serializeSidebarState(prevText, { open = {}, order = {}, lastSee
     }
   }
   const next = { ...base, open: cleanOpen, order: cleanOrder };
+  if(graphLayoutChange){
+    const {key,value}=graphLayoutChange;
+    const layouts={...next.graphLayout};
+    if(value)layouts[key]=value;
+    else delete layouts[key];
+    if(Object.keys(layouts).length)next.graphLayout=layouts;
+    else delete next.graphLayout;
+  }
   if (operatorBannerChanges.length) {
     const hidden = { ...next.operatorBannerHidden };
     for (const { scope, substate } of operatorBannerChanges) {

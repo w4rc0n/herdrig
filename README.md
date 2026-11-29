@@ -7,7 +7,7 @@
 
 # Herdrig
 
-Version: v0.5.19
+Version: v0.5.20
 
 **[OpenRig](https://github.com/mvschwarz/openrig) Mod for [Herdr](https://github.com/herdrdev/herdr-app)**
 
@@ -70,11 +70,15 @@ The Rig palette: jump to any rig, seat or page from the keyboard.
   skipped seats, or a count for three or more). Seat cards show observer counts and green open-task badges; links that
   exceed a gap's capacity, cross wrapped rows, or appear at narrow widths stay clickable as card tags. Select a seat to
   see who gives it work, who watches it, whom it sends work to, and its open tasks (with **Open seat page** on running
-  rigs); use the left and right arrow keys to step through seats and **Escape** to return to the graph. Running rigs
-  also show active work and briefly lit handoff paths: work from a heading delegator highlights the target seat's
-  border without drawing a wire over the heading, while work along a pod link lights that link (pulsing green while
-  working, dashed after a 15-second idle grace period, amber when a seat needs you or is blocked, and muted when
-  stopped or unreachable). The legend explains the lines on screen. Hover a task badge or task line for summaries and
+  rigs); use the left and right arrow keys to step through seats and **Escape** to return to the graph. On running
+  rigs, drag pods and seat chains into slots (or use Move commands) to arrange the graph, zoom in or out (`−`, zoom %,
+  `+`, **Fit**), pan with scrollbars, and resize the viewport and columns; OpenRig keeps the rig itself while Herdr
+  remembers each rig's layout with **Custom layout · Reset** and Undo. Running rigs also show active work and briefly
+  lit handoff paths with a travelling packet: active work lights its route—both between seats and from the lead down
+  into each pod—pulsing green while working, dashed and dim after a 15-second idle grace period, amber when a seat
+  needs you or is blocked, and muted when stopped or unreachable. Work that cannot draw a direct link (for example in
+  overflowed, wrapped-row, or narrow layouts) highlights the target seat's border, and busy multi-pod hubs fold into
+  clickable seat-count tags. The legend explains the lines on screen. Hover a task badge or task line for summaries and
   ages, and use the folded **Edges as text** list for copyable edges. Saved previews come from your connected OpenRig
   server, including a host-to-box tunnel. Set `"reducedMotion": true` in `<appHome>/openrig/config.json` to skip
   entrance, fades and status pulses.
