@@ -1,2 +1,2 @@
 // Runtime release metadata. Generated from mod/VERSION.
-export const HERDRIG_VERSION = "0.5.22";
+export const HERDRIG_VERSION = "0.5.23";

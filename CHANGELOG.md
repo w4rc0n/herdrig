@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.23
+
+Keep the seat menu's typing guard working on a sole OpenRig connection, refresh cached seat status and OpenRig version per connection, and show OpenRig 0.7.26's stopped-daemon reason in the Resume roll call.
+
+- **Seat menu typing guard on a sole OpenRig:** when a single OpenRig connection is configured (including a zero-config install with no connection id), opening a seat's menu adopts that connection so **Quiet while I type** and its confirmation dialog work cleanly from the first open, while unstamped seats are still refused when several connections exist.
+- **Per-connection seat status and version refresh:** with more than one OpenRig connection, refreshing a connection marks that connection's cached seat status and OpenRig version stale so its seat cards, Needs waiting cards, and version-dependent wording update after it changes—even while you are viewing another connection.
+- **OpenRig 0.7.26 Resume roll-call errors:** when OpenRig 0.7.26 returns a structured error (such as `"Daemon not running."` while the daemon is stopped), **Resume rig**'s roll call shows OpenRig's own message instead of a generic fallback line.
+
 ## v0.5.22
 
 Keep waiting-seat permission status and routing on each seat's own OpenRig connection, say when no one is chosen for a waiting seat's prompts or why its terminal cannot open, and keep Rig graph hover, drags, and view switches clean.

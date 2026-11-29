@@ -7,7 +7,7 @@
 
 # Herdrig
 
-Version: v0.5.22
+Version: v0.5.23
 
 **[OpenRig](https://github.com/mvschwarz/openrig) Mod for [Herdr](https://github.com/herdrdev/herdr-app)**
 
