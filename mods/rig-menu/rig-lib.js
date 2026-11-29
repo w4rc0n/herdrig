@@ -287,14 +287,21 @@ export function supportsPermissionRouting(status) {
   return !!status && (status.permissions_to === null || typeof status.permissions_to === "string")
     && (status.runner === true || status.runtime === "claude-code");
 }
+const OPENRIG_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:[+-][\w.-]+)?(?: \([\w.-]+\))?$/;
+/** Whether OpenRig sends this Claude seat's default prompts along the work it's running (0.7.25+), else to no one.
+ *  Null when the version is unknown. Runner seats keep the default person. */
+export function promptsFollowWork(status, version) {
+  if (status?.runner || status?.runtime !== "claude-code") return false;
+  const parts = OPENRIG_VERSION.exec(typeof version === "string" ? version.trim() : "");
+  if (!parts) return null;
+  return Number(parts[1]) > 0 || Number(parts[2]) > 7 || (Number(parts[2]) === 7 && Number(parts[3]) >= 25);
+}
 export function permissionDefaultWords(status, version, defaultPerson) {
   // OpenRig exposes the override, but no capability for the changed native Claude fallback.
   // The version only selects that wording; runner routing still uses the default person.
-  const parts = /^(\d+)\.(\d+)\.(\d+)(?:[+-][\w.-]+)?(?: \([\w.-]+\))?$/.exec(typeof version === "string" ? version.trim() : "");
-  if (!status.runner && status.runtime === "claude-code" && !parts) return { value: "OpenRig's default", detail: "OpenRig decides who gets the request." };
-  const nativeWorkRoute = !status.runner && status.runtime === "claude-code"
-    && (Number(parts?.[1]) > 0 || Number(parts?.[2]) > 7 || (Number(parts?.[2]) === 7 && Number(parts?.[3]) >= 25));
-  if (nativeWorkRoute) return { value: "Not sent to anyone", detail: "The person whose work it's running, else no one: the prompt stays in its terminal." };
+  const nativeWorkRoute = promptsFollowWork(status, version);
+  if (nativeWorkRoute === null) return { value: "OpenRig's default", detail: "OpenRig decides who gets the request." };
+  if (nativeWorkRoute) return { value: "Goes to the person whose work it's running, if there is one", detail: "The person whose work it's running, else no one: the prompt stays in its terminal." };
   const who = defaultPerson ? ` (${defaultPerson})` : "";
   return { value: `Go to the default person${who}`, detail: `The default person${who}.` };
 }

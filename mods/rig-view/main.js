@@ -33,7 +33,7 @@ import { View, div, svg } from "gpui-kit";
 import { sharedLoopbackDaemonUrl, sharedRigData, rigOperatorDisabled, canOfferRigResume, stampRows, messageDialogSpace, rowsIdentityOf, RIG_DATA_STAMP } from "./rig-lib.js";
 import { relativeTimeText, specRealpathAvailable, sameDaemon, listAddedMachine, requestFailed } from "./rig-lib.js";
 import { counted, plainError, statusWord, errorDiagnostic } from "./rig-words.js";
-import { waitingPromptRows, PERMISSION_ROUTING_ACTION, permissionSeatStatusPath, permissionRoutingReceiptKey, permissionRoutingValue, supportsPermissionRouting } from "./rig-lib.js";
+import { waitingPromptRows, PERMISSION_ROUTING_ACTION, permissionSeatStatusPath, permissionRoutingReceiptKey, permissionRoutingValue, promptsFollowWork, supportsPermissionRouting } from "./rig-lib.js";
 
 function needWaitingAge(timestamp) {
   if (!Number.isFinite(timestamp)) return "unknown duration";
@@ -3065,10 +3065,11 @@ export default class RigView extends View {
       this.oneClick(target, "open-seat", "seat-focus-pane");
     };
 
+    const permissionTarget = { ...target, session: target.session ?? `${entry.name}@${entry.rig}` };
     const seatDetails = tab === "activity" && !isTerminalSeat(n)
-      ? this.readPermissionSeatStatus(cx, { ...target, session: target.session ?? `${entry.name}@${entry.rig}` }) : null;
+      ? this.readPermissionSeatStatus(cx, permissionTarget) : null;
     const typing=seatDetails?.typingGuard;
-    const routingRow = supportsPermissionRouting(seatDetails) ? this.permissionRoutingRow(t, cx, { ...target, conn: target.conn ?? this.activeConnId() }, seatDetails) : null;
+    const routingRow = supportsPermissionRouting(seatDetails) ? this.permissionRoutingRow(t, cx, permissionTarget, seatDetails) : null;
     const typingState=typingGuardState(typing);
     const limit = !seatRequests && rawStatus === "unknown" ? seatUsageLimitWords(n, Date.now(), this.uiTimezone) : null;
     const restart = seatRestartReason(n, rawStatus);
@@ -5542,10 +5543,15 @@ export default class RigView extends View {
     const status = canRoutePrompt ? this.readPermissionSeatStatus(cx, seat) : null;
     const routing = supportsPermissionRouting(status);
     const receipt = this.permissionRoutingReceipt(seat);
-    const noDefault = routing && !status.runner && status.runtime === "claude-code"
-      && permissionRoutingValue(status, this.pageHealthz(cx)?.semver) === "Not sent to anyone";
+    const configuredRecipient = routing && typeof status.permissions_to === "string" && status.permissions_to !== "deny" ? status.permissions_to : null;
+    // Why no one may have been asked, in words true without proof: a missing ask in this view can be filtered or unloaded,
+    // and the work's return route can still ask someone. Status and version come from the seat's own connection.
+    const own = routing && status.permissions_to === null ? targetConnection(this.config, seat) : null;
+    const noOneChosen = !!own?.ok && promptsFollowWork(status, this.seatHealthz(cx, own)?.semver) === true;
     const deliveryWords = recipient ? `OpenRig sent this ask to ${recipient}.`
-      : noDefault ? `OpenRig didn't send this ask to anyone, because no one is chosen to answer ${name}'s prompts.` : null;
+      : configuredRecipient ? `Permission prompts go to ${configuredRecipient}.`
+      : noOneChosen ? `No one is chosen to answer ${name}'s prompts. OpenRig asks someone only when the work it's running has a person to ask.` : null;
+    const note = this.askerNotes?.[this.replyKey(n)];
     return v_flex().id(`prompt-card-${n.id}`).relative().min_w(0).gap(8).py(16).px(20).bg(t.background).border_1().border_color(t.border).rounded(8)
       .child(div().id(`prompt-tier-bar-${n.id}`).absolute().left(0).top(6).bottom(6).w(3).bg(t.blocked))
       .child(h_flex().gap(8).items_center()
@@ -5560,6 +5566,7 @@ export default class RigView extends View {
       .child(h_flex().gap(8).flex_wrap().items_center()
         .child(this.button(t, `prompt-open-${n.id}`, "Open its terminal", (_e, next) => this.openAskerSeat(next ?? cx, n), { primary: true }))
         .when(routing && !!this.config?.person, el => el.child(this.button(t, `prompt-route-${n.id}`, "Send its prompts to me…", () => this.openPermissionRouting(seat), { small: true }))))
+      .when(!!note, el => el.child(this.dim(t, note)))
       .when(!!receipt, el => el.child(this.dim(t, receipt.text)))
       .child(this.dim(t, "Herdrig can't see the question itself, so it can't answer it here."));
   }
@@ -5570,24 +5577,36 @@ export default class RigView extends View {
   }
 
   permissionRoutingReceipt(target) {
-    const conn = target.conn ?? this.activeConnId();
-    const receipt = shared("rig.permissionRoutingReceipts")?.[permissionRoutingReceiptKey({ ...target, conn })];
+    const conn = target.conn;
+    if (!targetConnection(this.config, target).ok) return null;
+    const receipt = shared("rig.permissionRoutingReceipts")?.[permissionRoutingReceiptKey(target)];
     if (!receipt || receipt.rigId !== target.rigId || Date.now() - receipt.at >= STATUS_MS) return null;
     return JSON.stringify(receipt.identity) === JSON.stringify(rowsIdentityOf(this.config, conn)) ? receipt : null;
   }
 
   readPermissionSeatStatus(cx, target) {
+    const own = targetConnection(this.config, target);
+    if (!own.ok) return null;
     const path = permissionSeatStatusPath(target.session);
     const receipt = this.permissionRoutingReceipt(target);
-    const readAgain = !!receipt && this.cache?.[path]?.data && this.cache[path].at < receipt.at && !this.cache[path].loading;
-    const value = this.read(cx, path, Boolean(readAgain)).data;
+    const cached = this.cacheFor(own.config.connectionId)[path];
+    const readAgain = Boolean(receipt && cached?.data && cached.at < receipt.at && !cached.loading);
+    const value = this.read(cx, path, readAgain, null, own.config).data;
     if (!value || (target.rigId && value.rig_id && value.rig_id !== target.rigId)) return null;
     return value;
   }
 
+  /** The waiting seat's own OpenRig health (its version decides the permission wording), never another connection's. */
+  seatHealthz(cx, own) {
+    return own.config.connectionId === this.activeConnId()
+      ? this.pageHealthz(cx) : steadyHealthz(this.read(cx, "/healthz", false, null, own.config).data);
+  }
+
   permissionRoutingRow(t, cx, target, status) {
-    const participants = status.permissions_to === null ? this.read(cx, "/api/gateway/participants").data : null;
-    const value = permissionRoutingValue(status, this.pageHealthz(cx)?.semver, participants?.default?.id);
+    const own = targetConnection(this.config, target);
+    if (!own.ok) return null;
+    const participants = status.permissions_to === null ? this.read(cx, "/api/gateway/participants", false, null, own.config).data : null;
+    const value = permissionRoutingValue(status, this.seatHealthz(cx, own)?.semver, participants?.default?.id);
     const receipt = this.permissionRoutingReceipt(target);
     return v_flex().id("seat-permission-routing").gap(6)
       .child(h_flex().gap(8).items_center().flex_wrap()

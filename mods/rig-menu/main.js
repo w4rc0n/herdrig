@@ -1227,7 +1227,7 @@ export default class RigMenu extends View {
       if (this.gone) return null;
       const name = target.logicalId ?? target.session;
       const text = selected === null ? `OpenRig's default applies to ${name} now.`
-        : `${selected} answers ${name}'s permission prompts now. This one is still in its terminal; the next one comes here with Allow and Deny.`;
+        : `${selected} answers ${name}'s permission prompts now. This one is still in its terminal; the next one ${selected === person ? "comes here" : `goes to ${selected}`} with Allow and Deny.`;
       const at = Date.now();
       const receipts = Object.fromEntries(Object.entries(shared("rig.permissionRoutingReceipts") ?? {})
         .filter(([, receipt]) => at - receipt.at < 60000));
