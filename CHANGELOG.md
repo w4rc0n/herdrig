@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.22
+
+Keep waiting-seat permission status and routing on each seat's own OpenRig connection, say when no one is chosen for a waiting seat's prompts or why its terminal cannot open, and keep Rig graph hover, drags, and view switches clean.
+
+- **Waiting-seat permission routing on its own connection:** Needs and the seat Activity page read a waiting seat's permission status and its **Who answers its permission prompts…** choice from that seat's own OpenRig connection rather than another connection's same-named session. Choosing who answers names that person in the confirmation (and says "comes here" only when it is you), the default label states OpenRig's actual condition ("Goes to the person whose work it's running, if there is one") instead of "Not sent to anyone", and **Open its terminal** on a waiting card shows why if the terminal cannot open.
+- **When no one is chosen for a waiting seat's prompts:** on OpenRig 0.7.25 and later, a waiting Claude Code seat's card in Needs says when no one is chosen to answer its permission prompts, read from that seat's own OpenRig, so **Send its prompts to me…** reads as the way forward.
+- **Rig graph hover and narrow-breakpoint drags:** hover and tooltips return after using **Seat actions…** in narrow graph layouts, and dragging a pod, seat chain, or graph viewport while the window crosses the wide/narrow breakpoint cancels cleanly without leaving a ghost card or a half-saved layout.
+- **Rig graph view switches start clean:** switching away from a Rig graph clears any leftover column-gap highlight, drag status message, or cancelled-drag click guard.
+
 ## v0.5.21
 
 See seats waiting at their own terminal permission prompts in Needs and choose who answers future prompts, keep seat menus passive, and get steadier Rig graph controls that fit tall graphs down to 30%.

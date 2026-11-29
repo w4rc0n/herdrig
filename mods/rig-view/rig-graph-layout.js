@@ -315,6 +315,7 @@ export function nearestGraphSeat(layout,current,direction){
 }
 
 const COLUMN_GAP = 32, NARROW_GRAPH = 760;
+export const isNarrowGraph = width => width < NARROW_GRAPH;
 const columnEdge = e => e.kind === "delegates_to" || e.kind === "spawned_by";
 
 /** Based on authored delegation only. The source array is never treated as leadership or rank. */
@@ -554,7 +555,7 @@ export function graphHeadingWorkPath(layout,from,to){
 
 function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,pass,frozen=null){
   let width=viewportWidth;
-  const narrow = width < NARROW_GRAPH;
+  const narrow = isNarrowGraph(width);
   const noDelegation=!graph.edges.some(edge=>edge.kind==="delegates_to");
   const below = new Map(graph.pods.filter(pod => pod.id !== model.top).map(pod=>[pod.id,pod]));
   const ids = reconcileGraphOrder([...below.keys()],order?.pods).map(id=>below.get(id));

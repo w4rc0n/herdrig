@@ -2,7 +2,7 @@ import * as kit from "gpui-kit";
 const {div,svg}=kit;
 import {h_flex,v_flex} from "gpui-base";
 import {settings} from "herdr";
-import {routeGraphColumns,graphColumnModel,graphHeadingTitle,graphHeadingWorkPath,graphWorkPath,graphWorkInk,nearestGraphSeat} from "./rig-graph-layout.js";
+import {routeGraphColumns,graphColumnModel,graphHeadingTitle,graphHeadingWorkPath,graphWorkPath,graphWorkInk,nearestGraphSeat,isNarrowGraph} from "./rig-graph-layout.js";
 import {GraphMotion,GRAPH_FADE_MS} from "./rig-graph-state.js";
 import {GraphWorkProjection,WORK_PULSE,graphTasksByDestination,graphWorkForSeat,graphWorkPairTip} from "./rig-graph-work.js";
 import {statusMarkElement,seatStatus,statusLook,counted,singleLineText} from "./rig-lib.js";
@@ -102,12 +102,22 @@ export function handoffAgo(seconds) {
 
 export class RigGraph{
   constructor(){this.width=960;this.motion=new GraphMotion();this.selected=null;this.hovered=null;this.eventCursor=0;this.workProjection=new GraphWorkProjection();this.workRoutes=new Map();}
-  reset(){this.workPulseTimer?.cancel?.();this.workPulseTimer=null;this.workPulseUntil=null;this.workPulseEpoch=(this.workPulseEpoch??0)+1;this.motion.leave();this.active=false;this.workProjection.reset();this.workRoutes.clear();this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;}
+  reset(){this.workPulseTimer?.cancel?.();this.workPulseTimer=null;this.workPulseUntil=null;this.workPulseEpoch=(this.workPulseEpoch??0)+1;this.motion.leave();this.active=false;this.workProjection.reset();this.workRoutes.clear();this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;this.suppressGraphClick=false;this.windowGap=null;this.dragMessage=null;}
+  resize(size,cx){
+    const width=Math.floor(size.width);
+    if(!(width>0)||width===this.width)return;
+    if(!isNarrowGraph(this.width)&&isNarrowGraph(width)){
+      // Cancel before the old viewport can receive a release, even before redraw.
+      if(this.nodeDrag?.moved)this.suppressGraphClick=true;
+      this.nodeDrag=null;this.windowDrag=null;this.windowResize=null;this.hoverUntilMove=null;this.windowGap=null;
+    }
+    this.width=width;cx.notify();
+  }
   render(t,cx,graph,{id,assets,running=false,reducedMotion=false,events=[],workRows=[],workReady=true,open,menu,windowKey,windowState,onWindowChange,pageHeight,now=Date.now()}={}){
     const schedule=(ms,fn)=>this.liveCx.timer.after(ms,live=>{this.liveCx=live;fn();}),notify=()=>this.liveCx?.notify?.();
     this.liveCx=cx;
     if(this.windowKey!==windowKey){
-      this.windowKey=windowKey;this.pan=null;this.windowUndo=null;this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;
+      this.windowKey=windowKey;this.pan=null;this.windowUndo=null;this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;this.suppressGraphClick=false;this.windowGap=null;this.dragMessage=null;
     }
     const {lines:work}=running?this.workProjection.read(graph,workRows,now,{ready:workReady,reducedMotion}):{lines:[]};
     const workKey=JSON.stringify(work.map(line=>line.key).sort());
@@ -276,7 +286,11 @@ export class RigGraph{
         if(key==="escape"){this.selected=null;this.hovered=null;this.detail=null;cx.stop_propagation?.();cx.notify();}
         else if(["left","right","up","down"].includes(key)){this.selected=nearestGraphSeat(layout,this.selected,key);cx.stop_propagation?.();cx.notify();}
         else if(["enter","return"].includes(key)&&this.selected){cx.stop_propagation?.();select(this.selected,cx);}})
-      .when(!interactive||Boolean(panelSeat),e=>e.on_size_change((size,cx)=>{const width=Math.floor(size.width);if(width>0&&width!==this.width){this.width=width;cx.notify();}}));
+      .when(!interactive||Boolean(panelSeat),e=>e.on_size_change((size,cx)=>this.resize(size,cx)));
+    // Local motion reaches either layout, while window-level motion also fires over the popup.
+    if(this.waitForGraphHover)root.on_mouse_move?.((_event,cx)=>{
+      this.waitForGraphHover=false;cx.notify();
+    });
     const nativeInk=typeof kit.PathBuilder?.fill==='function'&&typeof globalThis.window?.paint_path==='function'&&!frozen;
     // Native loops need one notification when the idle debounce ends.
     const pulseUntil=work.reduce((at,line)=>line.pulseUntil?Math.min(at,line.pulseUntil):at,Infinity);
@@ -799,26 +813,18 @@ export class RigGraph{
       if(this.windowResize){const next=this.windowResize;this.windowResize=null;onWindowChange(next,cx);}
     };
     const frame=v_flex().id(id+"-window").w_full()
-      .on_size_change((size,cx)=>{
-        const width=Math.floor(size.width);
-        if(width>0&&width!==this.width){this.width=width;cx.notify();}
-      })
+      .on_size_change((size,cx)=>this.resize(size,cx))
       .child(topRow).when(Boolean(bottomStrip),e=>e.child(bottomStrip)).child(grip)
       .on_mouse_down_out((_event,cx)=>cancel(cx))
       .on_mouse_down("right",(_event,cx)=>cancel(cx))
       .on_mouse_down("middle",(_event,cx)=>cancel(cx));
-    // Window-level moves also fire over the popup. Only a move delivered to the graph restores hover.
-    const restoreHover=(_event,cx)=>{
-      if(this.waitForGraphHover){this.waitForGraphHover=false;cx.notify();}
-    };
     if(typeof frame.on_window_mouse_move==="function"&&typeof frame.on_window_mouse_up==="function"){
-      frame.on_mouse_move?.(restoreHover);
       frame.on_window_mouse_move((event,cx)=>{
         if(this.nodeDrag&&event.pressed_button!=="left"){cancelNode(cx);return;}
         move(event,cx);
       }).on_window_mouse_up("left",end);
     }else if(typeof frame.on_mouse_move==="function"&&typeof frame.on_mouse_up==="function"){
-      frame.on_mouse_move((event,cx)=>{restoreHover(event,cx);move(event,cx);}).on_mouse_up("left",end)
+      frame.on_mouse_move(move).on_mouse_up("left",end)
         .on_hover((on,cx)=>{
           if(on)return;
           if(this.nodeDrag?.moved&&!this.dragLeaveTip){
