@@ -9,7 +9,17 @@ const ACTIONS={'resume-original':'resumes its conversation','fresh-primed':'star
 const BUCKETS=[['originalConversation','Conversation back'],['agentRunningConversationUnproven','Agent running, conversation not proven'],['bareShell','Bare shell, no agent'],['sessionMissing','No session'],['unknown','Not reported yet']];
 const UNMATCHED="herdrig couldn't match this seat to the rig's list; start it from its seat page.";
 const errorText=error=>{const text=plainError(error).text.trim();return /[.!?]$/.test(text)?text:text+'.';};
-const failure=(r,fallback)=>new Error(String(r?.stderr?.trim()||r?.error||fallback));
+function failure(result,fallback){
+  const stderr=result?.stderr?.trim();
+  if(stderr)return new Error(stderr);
+  let receipt;
+  try{receipt=JSON.parse(result?.stdout);}catch{/* Older CLI versions may leave stdout empty. */}
+  const error=receipt?.error;
+  if(receipt?.ok===false&&typeof error?.code==='string'&&typeof error.message==='string'&&error.message.trim()){
+    return new Error(error.message.trim());
+  }
+  return new Error(String(result?.error||fallback));
+}
 async function cli(host,config,args,json=true){
   const cmd=readCommand(config,json?[...args,'--json']:args,{env:['OPENRIG_HOST_SELECTED=local']});
   const r=await host.exec(cmd.command,cmd.args,{timeout:60000});

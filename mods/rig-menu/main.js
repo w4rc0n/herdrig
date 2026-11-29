@@ -452,8 +452,9 @@ export default class RigMenu extends View {
       }
       if (step?.action === "change-model") await this.loadSwapRepresentative();
       if (this.gone) return;
-      const guardTarget=props()?.target;
-      if((!step||step.action==='typing-guard')&&guardTarget?.session&&['seat','cell'].includes(guardTarget.kind)&&!guardTarget.terminal&&!isTerminalSeat(guardTarget)){
+      const seat=props()?.target;
+      if((!step||step.action==='typing-guard')&&seat?.session&&['seat','cell'].includes(seat.kind)&&!seat.terminal&&!isTerminalSeat(seat)){
+        const guardTarget={...seat,conn:adoptConnection(this.config,seat.conn)};
         this.typingGuardRefusal=rowsPublishedUnder(guardTarget,this.config);
         const own=this.typingGuardRefusal?{ok:false}:targetConnection(this.config,guardTarget);
         if(own.ok){
@@ -1485,12 +1486,13 @@ export default class RigMenu extends View {
           act:()=>{
             if(!guard||guard.reason)return;
             const mode=state?.checked?'off':'queue-only';
+            const guardTarget={...target,conn:guard.config.connectionId};
             if(mode==='queue-only'&&previous&&previous!=='off'&&previous!=='queue-only'){
-              dialog(target,{action:'typing-guard',mode,review,confirmationText:`Replace the typing guard for ${target.logicalId??target.session} with Quiet while I type? Current setting: ${state.word}. Turning Quiet off later sets the seat to Off. Restore the previous setting separately in OpenRig.`},320);return;
+              dialog(guardTarget,{action:'typing-guard',mode,review,confirmationText:`Replace the typing guard for ${target.logicalId??target.session} with Quiet while I type? Current setting: ${state.word}. Turning Quiet off later sets the seat to Off. Restore the previous setting separately in OpenRig.`},320);return;
             }
             return guard.set(mode,{review}).then(result=>{
               notify({title:'Typing guard',body:result.text,level:result.ok?'info':'warning'});
-              if(result.treatedAsHold)dialog(target,{action:'typing-guard',mode:'off',review:typingGuardReview(guard.guard),treatedAsHold:true,confirmationText:`This OpenRig treated it as hold: managed compaction is paused for ${target.logicalId??target.session}. Turn it off?`},320);
+              if(result.treatedAsHold)dialog(guardTarget,{action:'typing-guard',mode:'off',review:typingGuardReview(guard.guard),treatedAsHold:true,confirmationText:`This OpenRig treated it as hold: managed compaction is paused for ${target.logicalId??target.session}. Turn it off?`},320);
             });
           }};
         item("rig-send", "Send message…", () => dialog(target, { input: true, placeholder: `Message to ${target.session}`, action: "send", multiLine: true, ...(target.status === "terminal_gone" ? { note: TERMINAL_GONE_SEND_NOTE } : {}) }, target.status === "terminal_gone" ? 290 : 260), "send"); // the note needs the page's taller dialog

@@ -609,7 +609,7 @@ export default class RigView extends View {
       const identity = (cfg, id) => specDraftIdentity(configOfConnection(cfg, id));
       const changed = new Set([...ids].filter(id => JSON.stringify(identity(previous, id)) !== JSON.stringify(identity(next, id))));
       if (previous && changed.size) {
-        this.cache = {}; this.cacheEpoch = (this.cacheEpoch ?? 0) + 1; this.resetNowTails(cx);this.graphWork?.close();this.graphWork=null;
+        this.cache = {}; this.seatStatusRefreshes?.clear(); this.cacheEpoch = (this.cacheEpoch ?? 0) + 1; this.resetNowTails(cx);this.graphWork?.close();this.graphWork=null;
         this.invalidateSpecEditors(changed);
       }
       // Publish before the consent await: otherwise each one-second missing-config retry
@@ -2263,11 +2263,40 @@ export default class RigView extends View {
 
   invalidateLiveReads({ seatStatus = false } = {}) {
     this.nowDue = true;
+    if (seatStatus) this.invalidateSeatStatusReads();
     // /healthz is the page's own read only while no running sidebar is its source (a sidebar refresh carries its reading): with one, a
     // refresh re-reads nothing extra, as before; without one, at most once per live refresh.
     const ownHealth = !this.attentionFromSidebar || this.attentionFromSidebar !== this.activeConnId();
     const cache=this.cache;
-    markStale(cache, (path) => (seatStatus && seatStatusRead(path)) || path==='/api/config/ui.timezone' || (ownHealth && path === '/healthz') || path.startsWith('/api/views/execution?') || (path.startsWith("/api/rigs")&&(!path.endsWith("/spec.json")||retrySpecExport(path, cache[path]))) || path.startsWith("/api/attention") || path.startsWith("/api/health") || path.startsWith("/api/native-seats") || path.startsWith("/api/queue") || path.startsWith("/api/gateway"));
+    markStale(cache, (path) => path==='/api/config/ui.timezone' || (ownHealth && path === '/healthz') || path.startsWith('/api/views/execution?') || (path.startsWith("/api/rigs")&&(!path.endsWith("/spec.json")||retrySpecExport(path, cache[path]))) || path.startsWith("/api/attention") || path.startsWith("/api/health") || path.startsWith("/api/native-seats") || path.startsWith("/api/queue") || path.startsWith("/api/gateway"));
+  }
+
+  invalidateSeatStatusReads() {
+    let changed = false;
+    for (const cache of Object.values(this.caches ?? {})) {
+      markStale(cache, path => {
+        if (!seatStatusRead(path) || cache[path].stale) return false;
+        changed = true;
+        return true;
+      });
+    }
+    return changed;
+  }
+
+  // Needs can draw a waiting seat from another connection. Keep cached health current in multi-connection pages
+  // even if the shown connection uses the sidebar copy now and only needs this cached read after a page switch.
+  observeSeatStatusRefreshes(refreshed, published, several) {
+    const seen = this.seatStatusRefreshes ??= new Map();
+    for (const { id } of this.config?.connections ?? []) {
+      const version = several ? refreshed?.dataByConnection?.[id] : refreshed?.dataStamp;
+      const at = several ? refreshed?.byConnection?.[id] ?? published?.byConnection?.[id]?.at : refreshed?.at ?? published?.at;
+      if (!version && !at) continue;
+      const previous = seen.get(id);
+      if (previous?.version === version && previous?.at === at) continue;
+      seen.set(id, { version, at });
+      const cache = this.caches?.[id];
+      if (cache) markStale(cache, path => seatStatusRead(path) || (several && path === "/healthz"));
+    }
   }
 
   /** The sidebar doesn't mirror handoff history, workflow execution or request detail. Keep those shown-page reads live without polling full attention. */
@@ -2281,8 +2310,9 @@ export default class RigView extends View {
     if(now>=last&&now-last<60000)return;
     this.unmirroredAt[conn]=now;
     const cache = this.cache;
-    const matches=path=>retrySpecExport(path, cache[path])||seatStatusRead(path)||path==='/api/health'||path==='/api/health?status=cleared'||/^\/api\/rigs\/[^/]+\/graph$/.test(path)||path.startsWith('/api/views/execution?')||path.startsWith('/api/queue/recent-transitions?')||path.startsWith('/api/queue/hosted-members:')||(/^\/api\/queue\/[^/?]+$/.test(path)&&path!=='/api/queue/attention-aggregate');
-    if(!Object.keys(cache).some(matches))return;
+    const matches=path=>retrySpecExport(path, cache[path])||path==='/api/health'||path==='/api/health?status=cleared'||/^\/api\/rigs\/[^/]+\/graph$/.test(path)||path.startsWith('/api/views/execution?')||path.startsWith('/api/queue/recent-transitions?')||path.startsWith('/api/queue/hosted-members:')||(/^\/api\/queue\/[^/?]+$/.test(path)&&path!=='/api/queue/attention-aggregate');
+    const seatStatusChanged = this.invalidateSeatStatusReads();
+    if(!seatStatusChanged&&!Object.keys(cache).some(matches))return;
     markStale(cache,matches);cx.notify();
   }
 
@@ -7514,6 +7544,7 @@ export default class RigView extends View {
       for(const cache of Object.values(this.caches??{}))markStale(cache,path=>path==='/api/scopes/projects');
     }
     const published=this.rigData(),{refreshed,conn,several}=this.observeSidebarRefresh(published);
+    this.observeSeatStatusRefreshes(refreshed, published, several);
     // Older publishers have only refresh times; retain their invalidation contract as a fallback.
     const version=several?refreshed?.dataByConnection?.[conn]??refreshed?.byConnection?.[conn]??published?.byConnection?.[conn]?.at:refreshed?.dataStamp??refreshed?.at??published?.at;
     if(version&&(version!==this.contentAt||conn!==this.contentAtConn)){
