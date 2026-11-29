@@ -13,7 +13,8 @@ export function normalizeGraphWindow(value) {
     if (width !== defaultWidth) state.colW = width;
   }
   if (Number.isFinite(value.zoom)) {
-    const zoom = clamp(Math.round(value.zoom / 10) * 10, 50, 200);
+    const zoom = value.zoom < 50 ? clamp(Math.round(value.zoom), 30, 50)
+      : clamp(Math.round(value.zoom / 10) * 10, 50, 200);
     if (zoom !== 100) state.zoom = zoom;
   }
   if (Number.isFinite(value.areaH)) state.areaH = Math.max(200, Math.round(value.areaH));
@@ -28,7 +29,12 @@ export function normalizeGraphWindow(value) {
 }
 
 export function fitGraphZoom(viewport, content) {
-  return clamp(Math.floor(Math.min(viewport.width / content.width, viewport.height / content.height) * 10) * 10, 50, 200);
+  const fit = Math.min(viewport.width / content.width, viewport.height / content.height) * 100;
+  return fit < 50 ? clamp(Math.floor(fit), 30, 49) : clamp(Math.floor(fit / 10) * 10, 50, 200);
+}
+
+export function stepGraphZoom(zoom, direction) {
+  return zoom < 50 ? direction>0 ? 50 : zoom : clamp(zoom + direction * 10, 50, 200);
 }
 
 export function graphWindowGeometry(viewport, content, zoom, pan) {

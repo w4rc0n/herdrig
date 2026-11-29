@@ -280,6 +280,85 @@ export function isOpenNeed(item) {
     && !["done", "closed", "denied", "canceled", "handed-off"].includes(item.state);
 }
 
+const WAITING_PROMPT_MS = 10_000;
+export const PERMISSION_ROUTING_ACTION = "seat-permission-routing";
+export const permissionSeatStatusPath = (session) => `/api/seat/status/${encodeURIComponent(session)}`;
+export function supportsPermissionRouting(status) {
+  return !!status && (status.permissions_to === null || typeof status.permissions_to === "string")
+    && (status.runner === true || status.runtime === "claude-code");
+}
+export function permissionDefaultWords(status, version, defaultPerson) {
+  // OpenRig exposes the override, but no capability for the changed native Claude fallback.
+  // The version only selects that wording; runner routing still uses the default person.
+  const parts = /^(\d+)\.(\d+)\.(\d+)(?:[+-][\w.-]+)?(?: \([\w.-]+\))?$/.exec(typeof version === "string" ? version.trim() : "");
+  if (!status.runner && status.runtime === "claude-code" && !parts) return { value: "OpenRig's default", detail: "OpenRig decides who gets the request." };
+  const nativeWorkRoute = !status.runner && status.runtime === "claude-code"
+    && (Number(parts?.[1]) > 0 || Number(parts?.[2]) > 7 || (Number(parts?.[2]) === 7 && Number(parts?.[3]) >= 25));
+  if (nativeWorkRoute) return { value: "Not sent to anyone", detail: "The person whose work it's running, else no one: the prompt stays in its terminal." };
+  const who = defaultPerson ? ` (${defaultPerson})` : "";
+  return { value: `Go to the default person${who}`, detail: `The default person${who}.` };
+}
+export function permissionRoutingValue(status, version, defaultPerson) {
+  if (status.permissions_to === "deny") return status.runner === true ? "Requests are refused" : "Kept in its terminal";
+  if (typeof status.permissions_to === "string" && status.permissions_to) return `Go to ${status.permissions_to}`;
+  return permissionDefaultWords(status, version, defaultPerson).value;
+}
+export const permissionRoutingReceiptKey = (target) => qualifyKey(target.conn, `permission-routing:${target.session}`);
+
+export function waitingPromptKind(seat) {
+  const raw = seat.arbitratedNeedsInput?.kind ?? seat.needsInputEvidence?.kind ?? seat.activityState?.needsInput?.reason;
+  const evidence = typeof raw === "string" ? raw.toLowerCase() : "";
+  if (evidence.includes("mcp")) return "mcp";
+  if (/perm|auth|trust/.test(evidence)) return "permission";
+  if (/question|input/.test(evidence)) return "question";
+  return "waiting";
+}
+
+/** A local presentation row, never an OpenRig request or an approval control. */
+export function waitingPromptRows(topology, attention, observed, config, now = Date.now(), allAttention = null) {
+  const identity = (conn, session) => qualifyKey(conn, `seat-waiting:${session}`);
+  const waiting = new Map();
+  const next = new Map();
+  let nextAt = Infinity;
+  for (const rig of topology ?? []) for (const pod of rig.pods ?? []) for (const seat of pod.seats ?? []) {
+    if (!isValidSessionName(seat.session) || seat.status !== "needs_input" || seat.terminal
+      || ["stopped", "detached", "exited"].includes(seat.sessionStatus)) continue;
+    const conn = seat.conn ?? rig.conn;
+    const key = identity(conn, seat.session);
+    if (next.has(key)) continue;
+    const hook = seat.agentActivity;
+    const rawStamp = seat.activityState?.changedAt
+      ?? (hook?.state === "needs_input" && hook.stale !== true ? hook.eventAt : null);
+    const stamp = typeof rawStamp === "number" ? rawStamp : typeof rawStamp === "string" ? Date.parse(rawStamp) : NaN;
+    const activityMatches = ["needs-input", "needs_input"].includes(seat.activityState?.display);
+    const previous = observed.get(key);
+    const since = activityMatches && Number.isFinite(stamp) && stamp <= now ? stamp : previous ?? now;
+    next.set(key, since);
+    if (now - since < WAITING_PROMPT_MS) { nextAt = Math.min(nextAt, since + WAITING_PROMPT_MS); continue; }
+    const kind = waitingPromptKind(seat);
+    const headline = { permission: "at a permission prompt", mcp: "at an MCP approval", question: "for an answer", waiting: "for you" }[kind];
+    waiting.set(key, {
+      id: key, conn, asker: seat.session, summary: `${seat.logicalId ?? seat.session} is waiting ${headline}`,
+      tier: "routine", at: new Date(since).toISOString(), reply: "none",
+      waitingPrompt: { kind, seat: { ...seat, kind: "seat", conn, rig: rig.name, rigId: rig.id }, since },
+    });
+  }
+  const askingSeat = (item) => {
+    if (!isOpenNeed(item) || sweepFinding(item)) return null;
+    const asker = item.asker ?? item.sourceSession;
+    if (!asker) return null;
+    const resolved = resolveAskerSeat(asker, topology, item.conn ?? null, config);
+    return resolved.found ? identity(resolved.seat.conn, resolved.seat.session) : null;
+  };
+  if (waiting.size) for (const item of attention ?? []) waiting.delete(askingSeat(item));
+  if (waiting.size && config?.person && allAttention) for (const item of allAttention) {
+    if (!isRunnerPermissionNeed(item) || typeof item.recipient !== "string" || !item.recipient || item.recipient === config.person) continue;
+    const prompt = waiting.get(askingSeat(item))?.waitingPrompt;
+    if (prompt) prompt.recipient = item.recipient;
+  }
+  return { rows: [...waiting.values()], observed: next, nextAt };
+}
+
 /** One request id per connection, plus prompt-only seats when topology is supplied. */
 export function needsRequestCount(topology = [], items = []) {
   const ids = new Set(), attributed = new Set();
@@ -1367,7 +1446,8 @@ export function typingGuardCommand(config, seat, mode) {
 export function requiresPersonForWrite(args = []) {
   const first = String(args?.[0] ?? "");
   const second = String(args?.[1] ?? "");
-  return first === "send" || first === "queue" || first === "specs" || (first === "gateway" && second === "human");
+  return first === "send" || first === "queue" || first === "specs" || (first === "gateway" && second === "human")
+    || (first === "seat" && second === "set-permissions-to");
 }
 
 /** Return `NO_PERSON` when `action` requires `config.person` and none is configured, else `null`. */

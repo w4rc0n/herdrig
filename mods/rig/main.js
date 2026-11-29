@@ -66,6 +66,7 @@ import { openRigSpaceContext, rigOrigin, syncRetainedOrigins, spaceContextSnapsh
 import { publishGraphActivity } from "./rig-graph-state.js";
 import { DismissedUpdates, commitDismissal, dismissalScope, savedDismissalsFor, dismissalRecipient, liveDismissalItems, boundedDismissalRequest, requestDismissal, dismissible } from "./rig-dismiss.js";
 import { PRIORITY_GROUPS, NeedsTracker, priorityElements, diffPriorityNotifications, needsMark } from "./rig-needs-view.js";
+import { waitingPromptRows } from "./rig-lib.js";
 import { buildStickyScrollLayout, clampScrollTop, computeStickyTopology, nextScrollTopAfterReveal, revealTargetForSelection, stickySignature } from "./rig-sticky-topology.js";
 import rawNet from "net";
 const net = { connect: (host, port) => gatedConnect((h, p) => rawNet.connect(h, p), host, port) };
@@ -419,6 +420,10 @@ export default class RigSidebar extends View {
       this.checkRigLayoutNotice(cx);
       this.tickOperatorChecks(cx);
       const hidden = windowHidden();
+      if (!hidden && this.waitingPromptDue != null && Date.now() >= this.waitingPromptDue) {
+        this.waitingPromptDue = null;
+        cx.notify();
+      }
       if (hidden) this.wasHidden = true;
       this.checkInterruptedOpens(cx);
       if (narrow() && !hidden) this.publishSpaceMarks(); // the rail skips them in its render
@@ -2576,8 +2581,9 @@ export default class RigSidebar extends View {
       ...(target.plan?{expectedPlan:target.plan}:{}),...(action==="follow"?{following:true}:{}),
       ...(action==="prune"?{pruneMs:({"5m":300000,"10m":600000,"30m":1800000,"never":0})[target.prune]??0}:{}),
     });
+    const savedRig=maintenance&&savedRigId ? this.workerRig(own.feed,config,{rigId:savedRigId}) : null;
     const moveRig=rig??(maintenance&&savedRigId&&result.relocation?.rig===savedRigId
-      ? {id:savedRigId,name:saved.target.name,conn:config.connectionId}
+      ? {id:savedRigId,name:savedRig?.name??saved.target.name,conn:config.connectionId}
       : null);
     if(result.needsConsent)this.reviewMachine(result,(cx,approval)=>this.hostWorkerAction(cx,id,target,action,approval),own.feed,null,action==='follow'&&rigName?`Follow for ${rigName} starts when you close this.`:null); // approval resumes in the command loop's dispatch task, for this connection only
     else if(result.needsRelocation&&moveRig)this.reviewGridMove(moveRig,result.relocation,null,{id,target:{...target,rigId:moveRig.id},action});
@@ -2585,10 +2591,17 @@ export default class RigSidebar extends View {
       // The same card as the grid's failures, so the way forward stays on screen (see listRows).
       if(result.unconfirmedSpace&&rig)this.publishSpaceStatus(this.statusKey(rig),result);
       const pages = result.pages?.length ?? 0;
-      const words=result.ok?(result.reason??(pages ? `Worker view open here: ${counted(pages, "page")}.` : "Worker view open here, with no pages yet.")):result.reason;
-      const canResume=!result.ok&&Boolean(rig)&&['open-view','follow'].includes(action)&&/no running|no attachable|stopped|recoverable|exited/i.test(words??'');
-      setShared("rig.status",{id,ok:result.ok,busy:false,text:words,rig:rig?.name??null,rigId:rig?.id??null,conn:config.connectionId,canResume,at:Date.now()});
-      this.notifyResult("Worker view",result,true,{machine:config.daemonMachine});
+      let words=result.ok?(result.reason??(pages ? `Worker view open here: ${counted(pages, "page")}.` : "Worker view open here, with no pages yet.")):result.reason;
+      const stoppedFailure=!result.ok&&/no running|no attachable|stopped|recoverable|exited/i.test(words??'');
+      const statusRig=rig??savedRig;
+      const canResume=stoppedFailure&&Boolean(statusRig)&&['open-view','follow'].includes(action);
+      const explainResume=maintenance&&stoppedFailure&&!statusRig;
+      if(explainResume){
+        const reason=words.trimEnd();
+        words=`${reason}${/[.!?]$/.test(reason)?"":"."} Its rig isn't available here, so Resume isn't offered.`;
+      }
+      setShared("rig.status",{id,ok:result.ok,busy:false,text:words,rig:statusRig?.name??null,rigId:statusRig?.id??null,conn:config.connectionId,canResume,at:Date.now()});
+      this.notifyResult("Worker view",explainResume?{...result,reason:words}:result,true,{machine:config.daemonMachine});
     }
     cx.notify();return result;
     }finally{
@@ -4031,13 +4044,22 @@ export default class RigSidebar extends View {
     // The combined list still filters every item through its own connection's dismissals.
     const visible = merged ? this.visibleRawItems(items)
       : this.memoBy(`needs:visible:${source}:${feed.id ?? ""}`, [items, model, this.dismissalRecordsKey(model)], () => model?.visible(items) ?? items);
-    return this.memoBy(`needs:${merged ? "merged" : feed.id ?? ""}`, [visible, data?.attentionItems], () => {
+    const rows = this.memoBy(`needs:${merged ? "merged" : feed.id ?? ""}`, [visible, data?.attentionItems], () => {
       const enrichedById = new Map((data?.attentionItems ?? []).filter(x => x?.id).map(x => [`${x.conn ?? ""}\0${x.id}`, x]));
       return sortNeedsByTier(visible.map(item => {
         const match = enrichedById.get(`${item?.conn ?? ""}\0${item?.id}`);
         return needTarget(match ? { ...item, ...match } : item);
       }).filter(item => item.update || isOpenNeed(item)));
     });
+    const key = merged ? "merged" : feed.id ?? "";
+    this.waitingPrompts ??= new Map();
+    const prior = this.waitingPrompts.get(key), topology = data?.topology, now = Date.now();
+    if (prior && prior.topology === topology && prior.items === items && prior.rows === rows && prior.config === this.config && now < prior.nextAt) return prior.result;
+    const prompts = waitingPromptRows(topology, items, prior?.config === this.config ? prior.observed : new Map(), this.config, now);
+    const result = prompts.rows.length ? sortNeedsByTier([...rows, ...prompts.rows]) : rows;
+    this.waitingPrompts.set(key, { ...prompts, rows, topology, items, config: this.config, result });
+    if (Number.isFinite(prompts.nextAt)) this.waitingPromptDue = Math.min(this.waitingPromptDue ?? Infinity, prompts.nextAt);
+    return result;
   }
 
   prepareSidebarNeeds(feed) {
@@ -5644,8 +5666,9 @@ export default class RigSidebar extends View {
           const needWhere = null; // one connection is drawn
           const needSub = `${owner ?? "OpenRig"}${needWhere ? ` · ${needWhere}` : ""} · ${mins < 1 ? "<1m" : `${mins}m`}`;
           const rowEl = h_flex().id(rowId).pl(treeIndent(1)).pr(8).h(40).gap(6).items_center().hover(s => s.bg(t.hover))
-            .on_click(() => this.openPage({ ...entry, name: headline }, rowKey)).on_mouse_down("right", () => this.menu(n, 320, rowKey))
-            .child(this.requestRowMark(t, tier))
+            .on_click(() => this.openPage({ ...entry, name: headline }, rowKey))
+            .when(!n.waitingPrompt, el => el.on_mouse_down("right", () => this.menu(n, 320, rowKey)))
+            .child(n.waitingPrompt ? needsMark({ div, svg }, t, "needs_input", false, icon) : this.requestRowMark(t, tier))
             .child(v_flex().flex_1().min_w(0).gap(2)
               .child(div().truncate().text_size(12).text_color(t.foreground).tooltip(headline).child(headline))
               .child(div().truncate().text_size(11).text_color(t.dim).tooltip(needSub).child(needSub)));

@@ -7,7 +7,7 @@
 
 # Herdrig
 
-Version: v0.5.20
+Version: v0.5.21
 
 **[OpenRig](https://github.com/mvschwarz/openrig) Mod for [Herdr](https://github.com/herdrdev/herdr-app)**
 
@@ -71,9 +71,10 @@ The Rig palette: jump to any rig, seat or page from the keyboard.
   exceed a gap's capacity, cross wrapped rows, or appear at narrow widths stay clickable as card tags. Select a seat to
   see who gives it work, who watches it, whom it sends work to, and its open tasks (with **Open seat page** on running
   rigs); use the left and right arrow keys to step through seats and **Escape** to return to the graph. On running
-  rigs, drag pods and seat chains into slots (or use Move commands) to arrange the graph, zoom in or out (`−`, zoom %,
-  `+`, **Fit**), pan with scrollbars, and resize the viewport and columns; OpenRig keeps the rig itself while Herdr
-  remembers each rig's layout with **Custom layout · Reset** and Undo. Running rigs also show active work and briefly
+  rigs, drag pods and seat chains into slots (or use Move commands, with **Seat actions…** kept in reach when panned)
+  to arrange the graph, zoom in or out (`−`, zoom %, `+`, **Fit** down to 30%), pan with scrollbars, and resize the
+  viewport and columns; OpenRig keeps the rig itself while Herdr remembers each rig's layout with **Custom layout ·
+  Reset** and Undo. Running rigs also show active work and briefly
   lit handoff paths with a travelling packet: active work lights its route—both between seats and from the lead down
   into each pod—pulsing green while working, dashed and dim after a 15-second idle grace period, amber when a seat
   needs you or is blocked, and muted when stopped or unreachable. Work that cannot draw a direct link (for example in
@@ -85,7 +86,9 @@ The Rig palette: jump to any rig, seat or page from the keyboard.
 - **Needs answered in place:** human requests render as Decision Cards (Approve, Deny with a reason, answer the
   questions, or reply in your own words), with quiet hours and modes in **System → People**. On OpenRig 0.7.24 and
   later, a seat's permission request gets its own row under **Needs you** in Topology's Priority view and opens
-  directly on **Allow once** or **Deny**.
+  directly on **Allow once** or **Deny**. When a seat stops at a terminal prompt with no open OpenRig request (such as
+  on OpenRig 0.7.25), Needs shows a waiting card with **Open its terminal**; for Claude Code and runner seats, you can
+  also choose who answers future permission prompts and confirm the change by read-back from OpenRig.
 - **Command palette** on `ctrl-alt-r`.
 - **Connected assistants:** queue-checking team members have a folded group under their rig, All seats rows and a read-only detail page. Their own check-in words stay separate from activity counts; Queue work, Copy address and Open rig page are their only actions. Older OpenRig versions without the roster route show nothing.
 - **Right-click menus** on seats (send, queue, pause or resume, change model), Needs requests, specs and slices.

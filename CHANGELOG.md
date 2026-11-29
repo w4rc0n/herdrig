@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.21
+
+See seats waiting at their own terminal permission prompts in Needs and choose who answers future prompts, keep seat menus passive, and get steadier Rig graph controls that fit tall graphs down to 30%.
+
+- **Seats waiting at permission prompts in Needs:** when a seat stops at a terminal prompt and OpenRig has no open request from it (such as a Claude Code or runner seat on OpenRig 0.7.25), Needs shows a card with **Open its terminal**. For Claude Code and runner seats, **Send its prompts to me…** on the card—or **Who answers its permission prompts…** in the seat menu and **Permission prompts → Change…** on the seat's Activity page—lets you choose who receives future permission prompts and confirms the change by reading it back from OpenRig. On OpenRig 0.7.24, the real permission ask stays in Needs with no duplicate waiting entry.
+- **Rig graph controls and layout restore:** **Fit** scales tall running Rig graphs down to 30% while `−`/`+` step across 50%–200%, **Seat actions…** inside the graph move menu keeps seat actions in reach when panned, menus stay inside the viewport and pause hover cards while open, dragged chains stay aligned with their drop slots, relationship panels fit the measured pane, and concurrent saved layouts restore without overwriting untouched entries during startup.
+- **Passive seat-menu permission check:** opening a seat's right-click menu reads permission-routing support over OpenRig's HTTP seat-status route instead of launching the `rig` CLI.
+- **Connection-scoped restore plans and clearer worker-view wording:** **Resume rig** reads a rig-space restore plan from that space's own OpenRig even when another connection has a rig with the same name, the worker-view move dialog uses the live rig name, and when a stopped saved view's rig is unavailable, the status explains why **Resume** is not offered.
+
 ## v0.5.20
 
 Rearrange, zoom, and pan the running Rig graph with per-rig saved layouts, keep Resume and recovery on the right OpenRig, and keep worker views pinned to their selected rig and connection.
