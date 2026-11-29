@@ -1,5 +1,5 @@
 // Pure geometry for the rig graph. Both saved specs and running rigs use this layout.
-import {reconcileGraphOrder} from "./rig-graph-drag.js";
+import {graphSeatBlocks,reconcileGraphOrder} from "./rig-graph-drag.js";
 
 export const CARD_W=168, CARD_H=50, CARD_GAP=12, POD_PAD=10, POD_HEAD=26, POD_GAP=16;
 export const MARGIN=16, LANE=6, CH_BASE=20, CH_EMPTY=28, GUTTER_GAP=12, DENSE=12;
@@ -204,6 +204,7 @@ export function routeGraph(graph,width){
 }
 
 export function graphSeatPath(layout,from,to){
+  if(layout.columnLayout&&(!layout.ent[from]||!layout.ent[to]))return null;
   let plan=layout.plans.find(pl=>pl.e.from===from&&pl.e.to===to);
   if(plan)return{points:plan.pts,plan};
   if(layout.columnLayout)return null;
@@ -270,11 +271,11 @@ export function graphWorkChip(layout,points,text,arrowPaths=[],placedChips=[]){
 }
 
 /** Filled segment geometry, including the last arrowhead. Bounds remain local hover targets. */
-export function graphWorkInk(points,width=2.5,{dashed=false}={}){
+export function graphWorkInk(points,width=2.5,{dashed=false,scale=1}={}){
   const pts=points.filter((p,i)=>!i||p[0]!==points[i-1][0]||p[1]!==points[i-1][1]).map(p=>[...p]);
   if(pts.length<2)return[];
   const end=[...pts.at(-1)],previous=pts.at(-2),hx=Math.sign(end[0]-previous[0]),hy=Math.sign(end[1]-previous[1]);
-  const trim=Math.min(6,Math.abs(end[0]-previous[0])+Math.abs(end[1]-previous[1]));
+  const trim=Math.min(6*scale,Math.abs(end[0]-previous[0])+Math.abs(end[1]-previous[1]));
   pts.at(-1)[0]-=hx*trim;pts.at(-1)[1]-=hy*trim;
   const ink=[];
   for(let i=0;i<pts.length-1;i++){
@@ -287,15 +288,15 @@ export function graphWorkInk(points,width=2.5,{dashed=false}={}){
       if(!dashed)polygons.push([[left,top],[right,top],[right,bottom],[left,bottom]]);
       else{
         const horizontal=y1===y2,length=horizontal?right-left:bottom-top;
-        for(let offset=0;offset<length;offset+=10){
-          const end=Math.min(offset+6,length),a=horizontal?left+offset:top+offset,b=horizontal?left+end:top+end;
+        for(let offset=0;offset<length;offset+=10*scale){
+          const end=Math.min(offset+6*scale,length),a=horizontal?left+offset:top+offset,b=horizontal?left+end:top+end;
           polygons.push(horizontal?[[a,top],[b,top],[b,bottom],[a,bottom]]:[[left,a],[right,a],[right,b],[left,b]]);
         }
       }
     }
     if(i===pts.length-2){
-      const [x,y]=end,px=-hy*4,py=hx*4;
-      polygons.push([[x-hx*6-px,y-hy*6-py],[x,y],[x-hx*6+px,y-hy*6+py]]);
+      const [x,y]=end,px=-hy*4*scale,py=hx*4*scale;
+      polygons.push([[x-hx*trim-px,y-hy*trim-py],[x,y],[x-hx*trim+px,y-hy*trim+py]]);
     }
     if(!polygons.length)continue;
     const all=polygons.flat(),x=Math.min(...all.map(p=>p[0])),y=Math.min(...all.map(p=>p[1]));
@@ -520,17 +521,32 @@ export function routeGraphColumns(graph, width, { model = graphColumnModel(graph
 
 export function graphHeadingWorkPath(layout,from,to){
   const heading=layout.headings[0],s=layout.ent[from],t=layout.ent[to];
-  if(layout.narrow||!heading||!s||!t)return null;
+  if(!heading||!s||!t)return null;
   const outgoing=from===heading.source;
   if(!outgoing&&to!==heading.source)return null;
   const seat=outgoing?t:s;
-  if(seat.pod.row!==1)return null;
-  const bracket=layout.brackets.find(b=>b.heading===heading&&b.row===seat.pod.row);
-  if(!bracket)return null;
-  const top=layout.ent["pod:"+heading.origin],stemX=top.x+top.w/2;
-  const railX=seat.pod.x+10,tickY=seat.y+seat.h/2-12;
-  const pts=simplifyGraphPoints([[stemX,top.y+top.h],[stemX,bracket.y],
-    [railX,bracket.y],[railX,tickY],[seat.x,tickY]]);
+  if(seat.pod.row===0)return null;
+  const lead=outgoing?s:t,tickY=seat.y+seat.h/2-12;
+  let points;
+  if(layout.narrow){
+    const railX=10,leadY=lead.y+lead.h/2;
+    points=[[lead.x,leadY],[railX,leadY],[railX,tickY],[seat.x,tickY]];
+  }else{
+    const first=layout.rowGeometry[1],row=layout.rowGeometry[seat.pod.row];
+    if(!first||!row)return null;
+    const bracket=layout.brackets.find(b=>b.heading===heading&&b.row===seat.pod.row&&b.columns.includes(seat.pod.id))
+      ??layout.brackets.find(b=>b.heading===heading&&b.row===seat.pod.row);
+    const top=layout.ent["pod:"+heading.origin],stemX=top.x+top.w/2,railX=seat.pod.x+10;
+    const rowY=seat.pod.row===1?bracket?.y??row.y-18:row.y-18;
+    if(seat.pod.row===1)points=[[stemX,top.y+top.h],[stemX,rowY],[railX,rowY]];
+    else{
+      const trunkX=first.x-18;
+      const firstY=layout.brackets.find(b=>b.heading===heading&&b.row===1)?.y??first.y-18;
+      points=[[stemX,top.y+top.h],[stemX,firstY],[trunkX,firstY],[trunkX,rowY],[railX,rowY]];
+    }
+    points.push([railX,tickY],[seat.x,tickY]);
+  }
+  const pts=simplifyGraphPoints(points);
   if(!outgoing)pts.reverse();
   const edge={from,to,kind:"delegates_to",workOnly:true};
   return {points:pts,plan:{e:{...edge,members:[edge]},s,t,pts,routePoints:pts,type:"heading-work"}};
@@ -548,7 +564,8 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
   for (let i = 0; i < ids.length; i += columns) rows.push(ids.slice(i, i + columns));
   if (!narrow && rows.length) {
     const longestRow = Math.min(columns, ids.length);
-    width = Math.max(width, 2 * MARGIN + longestRow * (colW + COLUMN_GAP) - COLUMN_GAP);
+    const margin=top&&rows.length>2?28:MARGIN;
+    width = Math.max(width, 2 * margin + longestRow * (colW + COLUMN_GAP) - COLUMN_GAP);
   }
   const positions = new Map(), seatIndices = new Map(), localEdges = new Map();
   for(const edge of model.links) {
@@ -560,8 +577,16 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
   const topColumns = narrow ? 1 : Math.max(1, Math.floor((width - 4*MARGIN + COLUMN_CARD_GAP) / (COLUMN_CARD + COLUMN_CARD_GAP)));
   rows.forEach((row,rowIndex)=>row.forEach((pod,col)=>{
     const members=new Map(pod.seats.map(seat=>[seat.lid,seat]));
-    const ordered=reconcileGraphOrder([...members.keys()],order?.seats?.[pod.id]).map(id=>members.get(id));
-    const seats=orderColumnSeats({...pod,seats:ordered},localEdges.get(pod.id) ?? [],pod===top?model.headings[0]?.source:null);
+    const saved=order?.seats?.[pod.id],links=localEdges.get(pod.id)??[];
+    const lead=pod===top?model.headings[0]?.source:null;
+    let seats;
+    if(Array.isArray(saved)&&saved.some(id=>members.has(id))){
+      const ordered=reconcileGraphOrder([...members.keys()],saved).map(id=>members.get(id));
+      const blocks=graphSeatBlocks({...pod,seats:ordered},links);
+      const anchor=blocks.findIndex(block=>block.includes(lead));
+      if(anchor>0)blocks.unshift(...blocks.splice(anchor,1));
+      seats=blocks.flat().map(id=>members.get(id));
+    }else seats=orderColumnSeats(pod,links,lead);
     const columns=pod===top&&!localEdges.has(pod.id)?Math.max(1,Math.min(topColumns,seats.length)):1;
     positions.set(pod.id,{row:rowIndex,col,seats,columns});
     seats.forEach((seat,index)=>seatIndices.set(seat.lid,{pod:pod.id,index,columns}));
@@ -573,7 +598,7 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
   const railSeats=new Set();
   for(const line of work)if(viaHeading(line)){
     const seat=line.source===primaryHeading.source?line.target:line.source;
-    if(!narrow&&positions.get(model.podOf(seat))?.row===1)railSeats.add(seat);
+    if(!narrow&&positions.get(model.podOf(seat))?.row>0)railSeats.add(seat);
   }
   const authored = new Set(model.links.map(edge => JSON.stringify([edge.from,edge.to])));
   const activeLinks=new Set(work.map(line=>JSON.stringify([line.source,line.target])));
@@ -595,8 +620,8 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
   for(const [ri,row] of rows.entries()){
     const [first]=row;
     const w=first===top&&!narrow?2*POD_PAD+positions.get(top.id).columns*(COLUMN_CARD+COLUMN_CARD_GAP)-COLUMN_CARD_GAP
-      :narrow?Math.max(1,width-2*MARGIN):colW;
-    const blockWidth=row.length*(w+COLUMN_GAP)-COLUMN_GAP, origin=(width-blockWidth)/2;
+      :narrow?Math.max(1,width-MARGIN-20):colW;
+    const blockWidth=row.length*(w+COLUMN_GAP)-COLUMN_GAP, origin=narrow?20:(width-blockWidth)/2;
     const headingRows=model.headings.filter(h=>h.columns.some(id=>row.some(pod=>pod.id===id)));
     let bracketBottom=y;
     for(const heading of headingRows){
@@ -623,6 +648,7 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
       bracketBottom=lineY+(narrow?4:14);
     }
     if(bracketBottom>y)y=bracketBottom+(narrow?0:4);
+    else if(!narrow&&ri===1&&primaryHeading)y+=18;
     const hasRail=!narrow&&first!==top&&Boolean(primaryHeading);
     const leftPad=hasRail?20:POD_PAD,rightPad=hasRail?6:POD_PAD;
     const headerHeight=Math.max(...row.map(pod=>columnHeaderHeight(pod,w,leftPad+rightPad)));
@@ -653,7 +679,7 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
     const band=bands[ri];
     band.sort(compareColumnLinks);
     band.forEach((plan,index)=>{plan.bandY=y+h+14+index*12;});
-    y+=h+(band.length?14+(band.length-1)*12+8:0)+(ri===rows.length-1?0:first===top?8:24);
+    y+=h+(band.length?14+(band.length-1)*12+8:0)+(ri===rows.length-1?0:first===top?8:rows.length>2?36:24);
   }
   const plans=[], noFit=[];
   const turns=new Map();
@@ -711,11 +737,11 @@ function layoutGraphColumns(graph,viewportWidth,model,work,colW,order,excluded,p
   if(noFit.length)return layoutGraphColumns(graph,viewportWidth,model,work,colW,order,pass<2?new Set([...excluded,...noFit]):null,pass+1);
   if(!frozen)for(const line of work){
     if(!viaHeading(line))continue;
-    const route=graphHeadingWorkPath({headings:model.headings,brackets,narrow,ent},line.source,line.target);
+    const route=graphHeadingWorkPath({headings:model.headings,brackets,narrow,ent,rowGeometry:rowInfo},line.source,line.target);
     if(route)plans.push(route.plan);
   }
   const noticeHeight=noDelegation&&rows.length===1?19:0;
-  return {pods,ent,brackets,narrow,headings:model.headings,observers:model.observers,tags,width,
+  return {pods,ent,brackets,narrow,rowGeometry:rowInfo,headings:model.headings,observers:model.observers,tags,width,
     height:Math.max(y+MARGIN+noticeHeight,frozen?.height??0),
     plans:frozen?.plans??plans,columnLayout:true,noDelegation};
 }
