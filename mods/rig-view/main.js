@@ -3065,7 +3065,7 @@ export default class RigView extends View {
       this.oneClick(target, "open-seat", "seat-focus-pane");
     };
 
-    const permissionTarget = { ...target, session: target.session ?? `${entry.name}@${entry.rig}` };
+    const permissionTarget = { ...target, conn: adoptConnection(this.config, target.conn), session: target.session ?? `${entry.name}@${entry.rig}` };
     const seatDetails = tab === "activity" && !isTerminalSeat(n)
       ? this.readPermissionSeatStatus(cx, permissionTarget) : null;
     const typing=seatDetails?.typingGuard;
@@ -5540,13 +5540,14 @@ export default class RigView extends View {
     const age = needWaitingAge(since);
     const name = seat.logicalId ?? seat.session;
     const canRoutePrompt = kind === "permission" || kind === "mcp";
-    const status = canRoutePrompt ? this.readPermissionSeatStatus(cx, seat) : null;
+    const permissionTarget = { ...seat, conn: adoptConnection(this.config, seat.conn) };
+    const status = canRoutePrompt ? this.readPermissionSeatStatus(cx, permissionTarget) : null;
     const routing = supportsPermissionRouting(status);
-    const receipt = this.permissionRoutingReceipt(seat);
+    const receipt = this.permissionRoutingReceipt(permissionTarget);
     const configuredRecipient = routing && typeof status.permissions_to === "string" && status.permissions_to !== "deny" ? status.permissions_to : null;
     // Why no one may have been asked, in words true without proof: a missing ask in this view can be filtered or unloaded,
     // and the work's return route can still ask someone. Status and version come from the seat's own connection.
-    const own = routing && status.permissions_to === null ? targetConnection(this.config, seat) : null;
+    const own = routing && status.permissions_to === null ? targetConnection(this.config, permissionTarget) : null;
     const noOneChosen = !!own?.ok && promptsFollowWork(status, this.seatHealthz(cx, own)?.semver) === true;
     const deliveryWords = recipient ? `OpenRig sent this ask to ${recipient}.`
       : configuredRecipient ? `Permission prompts go to ${configuredRecipient}.`
@@ -5565,7 +5566,7 @@ export default class RigView extends View {
         .child(`${name} · ${seat.rig} · waiting ${age}`))
       .child(h_flex().gap(8).flex_wrap().items_center()
         .child(this.button(t, `prompt-open-${n.id}`, "Open its terminal", (_e, next) => this.openAskerSeat(next ?? cx, n), { primary: true }))
-        .when(routing && !!this.config?.person, el => el.child(this.button(t, `prompt-route-${n.id}`, "Send its prompts to me…", () => this.openPermissionRouting(seat), { small: true }))))
+        .when(routing && !!this.config?.person, el => el.child(this.button(t, `prompt-route-${n.id}`, "Send its prompts to me…", () => this.openPermissionRouting(permissionTarget), { small: true }))))
       .when(!!note, el => el.child(this.dim(t, note)))
       .when(!!receipt, el => el.child(this.dim(t, receipt.text)))
       .child(this.dim(t, "Herdrig can't see the question itself, so it can't answer it here."));
