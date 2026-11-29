@@ -33,6 +33,14 @@ import { View, div, svg } from "gpui-kit";
 import { sharedLoopbackDaemonUrl, sharedRigData, rigOperatorDisabled, canOfferRigResume, stampRows, messageDialogSpace, rowsIdentityOf, RIG_DATA_STAMP } from "./rig-lib.js";
 import { relativeTimeText, specRealpathAvailable, sameDaemon, listAddedMachine, requestFailed } from "./rig-lib.js";
 import { counted, plainError, statusWord, errorDiagnostic } from "./rig-words.js";
+import { waitingPromptRows, PERMISSION_ROUTING_ACTION, permissionSeatStatusPath, permissionRoutingReceiptKey, permissionRoutingValue, supportsPermissionRouting } from "./rig-lib.js";
+
+function needWaitingAge(timestamp) {
+  if (!Number.isFinite(timestamp)) return "unknown duration";
+  const elapsed = Math.max(0, Date.now() - timestamp);
+  if (elapsed < 60000) return "less than a minute";
+  return elapsed < 3600000 ? `${Math.floor(elapsed / 60000)} min` : `${Math.floor(elapsed / 3600000)} h`;
+}
 import {activationPair} from './rig-activation.js';
 import { errorBlock, errorNotice } from "./rig-error-view.js";
 
@@ -528,13 +536,17 @@ export default class RigView extends View {
         if (!raw) return;
         const parsed = parseSidebarState(raw);
         let changed = false;
-        if(parsed.graphLayout&&!shared("rig.graphLayout")){
+        if(parsed.graphLayout){
+          const layouts=shared("rig.graphLayout")??{};
           const entries=Object.entries(parsed.graphLayout).flatMap(([key,value])=>{
+            if(Object.hasOwn(layouts,key))return [];
             const state=normalizeGraphWindow(value);
             return state?[[key,state]]:[];
           });
-          setShared("rig.graphLayout",Object.fromEntries(entries));
-          changed=true;
+          if(entries.length){
+            setShared("rig.graphLayout",{...Object.fromEntries(entries),...layouts});
+            changed=true;
+          }
         }
         if (parsed.awayStates) {
           setShared("rig.away.states", { ...parsed.awayStates, ...cleanAwayStates(shared("rig.away.states"), { keepEmpty: true }) });
@@ -2443,8 +2455,8 @@ export default class RigView extends View {
             windowKey,windowState:normalizeGraphWindow(shared("rig.graphLayout")?.[windowKey]),pageHeight:this.pageHeight,
             onWindowChange:(raw,live)=>{
               const value=normalizeGraphWindow(raw),layouts={...shared("rig.graphLayout")};
-              if(value)layouts[windowKey]=value;
-              else delete layouts[windowKey];
+              // A reset is an edit too: an in-flight restore must not revive it.
+              layouts[windowKey]=value;
               setShared("rig.graphLayout",layouts);
               this.persistStatePatch(live,{graphLayoutChange:{key:windowKey,value}});
               live.notify();
@@ -3053,7 +3065,10 @@ export default class RigView extends View {
       this.oneClick(target, "open-seat", "seat-focus-pane");
     };
 
-    const typing=tab==='activity'&&!isTerminalSeat(n)?this.read(cx,`/api/seat/status/${encodeURIComponent(n.canonicalSessionName??`${entry.name}@${entry.rig}`)}`).data?.typingGuard:null;
+    const seatDetails = tab === "activity" && !isTerminalSeat(n)
+      ? this.readPermissionSeatStatus(cx, { ...target, session: target.session ?? `${entry.name}@${entry.rig}` }) : null;
+    const typing=seatDetails?.typingGuard;
+    const routingRow = supportsPermissionRouting(seatDetails) ? this.permissionRoutingRow(t, cx, { ...target, conn: target.conn ?? this.activeConnId() }, seatDetails) : null;
     const typingState=typingGuardState(typing);
     const limit = !seatRequests && rawStatus === "unknown" ? seatUsageLimitWords(n, Date.now(), this.uiTimezone) : null;
     const restart = seatRestartReason(n, rawStatus);
@@ -3076,6 +3091,7 @@ export default class RigView extends View {
         .child(this.button(t, "seat-act-more", "⋯", () => this.menu(target), { tip: "More actions for this seat", small: true }));
     this.inPageActions=false;
     return v_flex().id(`seat-page-${entry.name}`).gap(12)
+      .when(!!routingRow, el => el.child(routingRow))
       .when(outageGone, (el) => el.child(div().id("seat-terminal-outage").text_size(12).text_color(t.blocked).child(terminalGoneSeatLine(n.canonicalSessionName))))
       .when(tab === "activity" && !isTerminalSeat(n), el => el.child(this.nowBlock(t, { session: n.canonicalSessionName, logicalId: n.logicalId }, () => transcript && this.push(fileEntry(transcript, `${entry.name} transcript`)))))
       .when(!!seatViewReason, (el) => el.child(this.workerCapabilityNote(t, seatViewReason)))
@@ -5127,10 +5143,10 @@ export default class RigView extends View {
     if (this.config && !this.cache["/api/gateway/participants"]) {
       this.read(cx, "/api/gateway/participants");
     }
-    this.currentTopology(cx);
+    const topology = this.currentTopology(cx);
     if (!entry.id) this.warmPersonAwayData(cx);
     if (entry.id) {
-      if (!linkedRequest) this.read(cx, itemPath);
+      if (!linkedRequest && !String(entry.id).includes("seat-waiting:")) this.read(cx, itemPath);
       if (String(entry.id).startsWith("queue:")) {
         this.read(cx, `/api/queue/${encodeURIComponent(String(entry.id).slice(6))}`);
       }
@@ -5163,7 +5179,12 @@ export default class RigView extends View {
     const dismissals = this.updateModel(), recordsKey = dismissals.records.map((r) => `${r.restored ? 1 : 0}${r.key}`).join("\n");
     const kept = this.needsTargetsMemo;
     if (kept.visible?.recordsKey !== recordsKey) kept.visible = { recordsKey, items: dismissals.visible(allItems) };
-    const items = kept.visible.items;
+    const allAttention = viewParam ? this.cache?.["/api/attention"]?.data?.items : null;
+    const prompts = waitingPromptRows(topology, att.data?.items, this.waitingPrompts ?? new Map(), this.config, Date.now(), allAttention);
+    this.waitingPrompts = prompts.observed;
+    if (Number.isFinite(prompts.nextAt)) this.ticking = true;
+    if (viewParam && prompts.rows.length) this.read(cx, "/api/attention");
+    const items = prompts.rows.length ? [...kept.visible.items, ...prompts.rows] : kept.visible.items;
     this.visibleUpdates = []; // the Updates rows drawn on the shown page (needRows sets them): Delete acts only on one of those
     this.drawnNeedKeys = new Set(); // likewise the requests drawn, by their key (their OpenRig and id; requestRows sets them)
     const whoseRow = this.whoseQueueRow(t, cx, att.data?.perspective, entry.id ? items.find((x) => x.id === entry.id) : null);
@@ -5171,6 +5192,7 @@ export default class RigView extends View {
       // One item (sidebar or toast click): the full Decision Card, here; no menu or dialog between.
       const n = items.find((x) => x.id === entry.id);
       if (!n) {
+        if (String(entry.id).includes("seat-waiting:")) return this.dim(t, "This seat no longer has a waiting entry. Check Requests for its latest state.");
         if (isHealthAttention({ id: entry.id })) return div().id("need-health-fallback").tooltip("Open System › Health")
           .on_click(() => this.push({ section: "system", subview: "health" }))
           .child(this.dim(t, "Health findings are in System → Health."));
@@ -5210,6 +5232,7 @@ export default class RigView extends View {
             .child(svg(icon("check")).size(12).flex_none().text_color(t.working)).child(this.dim(t, answered.text).flex_1().min_w(0)));
         return this.dim(t, linkedRequest ? "OpenRig did not report that request in Needs." : "This request was already answered.");
       }
+      if (n.waitingPrompt) return this.waitingPromptCard(t, cx, n);
       if (n.criticalHealth) return this.healthNeedsLine(t, n);
       const check = sweepFinding(n);
       const name = check ? checkLabel(check, allItems) : rowTitle(n.summary, n.body);
@@ -5487,20 +5510,90 @@ export default class RigView extends View {
       const check = sweepFinding(n), rowLabel = check ? checkLabel(check, items) : headline;
       return v_flex().min_w(0).child(h_flex().id(`needs-${i}`).px(8).h(34).overflow_hidden().gap(8).items_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
         .when(this.selectedNeed === this.replyKey(n), el => el.bg(t.selection ?? t.raised))
-        .tooltip(`${shown ? "Close" : "Open"} this ${check?'check':'request'}; right-click for its actions`).on_click(() => toggle(n)).on_mouse_down("right", () => this.menu(n))
-        .child(div().w(12).text_size(12).text_color(urgent ? t.blocked : t.accent).child(urgent ? "◆" : "●"))
+        .tooltip(n.waitingPrompt ? n.summary : `${shown ? "Close" : "Open"} this ${check?'check':'request'}; right-click for its actions`).on_click(() => toggle(n))
+        .when(!n.waitingPrompt, el => el.on_mouse_down("right", () => this.menu(n)))
+        .child(div().w(12).text_size(12).text_color(n.waitingPrompt || urgent ? t.blocked : t.accent).child(n.waitingPrompt ? "◐" : urgent ? "◆" : "●"))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).tooltip(check ? rowLabel : rowText(n.summary) || headline).child(rowLabel))
         .child(check ? div().id(`need-check-chip-${i}`).max_w(180).text_size(11.5).text_color(t.muted).tooltip("OpenRig's check on another row, not a new request").child("check")
           : div().max_w(180).truncate().text_size(11.5).text_color(t.muted).tooltip(String(String(owner ?? "")??"")).child(String(owner ?? "")))
         .child(div().text_size(11).text_color(t.dim).tooltip(this.time(n.at,{exact:true})).child(mins === null ? "" : mins < 1 ? "<1m" : `${mins}m`))
-        .child(this.updateButton(t, `need-menu-needs-${i}`, "⋯", (_e, cx) => { cx.stop_propagation(); this.menu(n); }).tooltip(check?"More actions for this check":"More actions for this request")))
-        .when(shown, el => el.child(this.decisionCard(t, cx, n, { perspective })));
+        .when(!n.waitingPrompt, el => el.child(this.updateButton(t, `need-menu-needs-${i}`, "⋯", (_e, cx) => { cx.stop_propagation(); this.menu(n); }).tooltip(check?"More actions for this check":"More actions for this request"))))
+        .when(shown, el => el.child(n.waitingPrompt ? this.waitingPromptCard(t, cx, n) : this.decisionCard(t, cx, n, { perspective })));
     }) : [this.dim(t, filter ? "No matching requests." : "No pending Needs-You requests.")])
       .when(!!pager, (el) => el.child(pager));
   }
 
   needBody(t, cx, n, perspective = null) {
     return this.decisionCard(t, cx, n, { standalone: false, perspective });
+  }
+
+  waitingPromptCard(t, cx, n) {
+    const { kind, seat, since, recipient } = n.waitingPrompt;
+    const runtime = seat.runtime === "claude-code" ? "Claude Code" : seat.runtime === "codex" ? "Codex" : "It";
+    const words = {
+      permission: ["Permission prompt", `${runtime} stopped to ask before using a tool. It can't go on until someone answers in its terminal.`],
+      mcp: ["MCP approval", `${runtime} is asking to use an MCP server. It can't go on until someone answers in its terminal.`],
+      question: ["Question", `${runtime} asked a question in its terminal and can't go on until someone answers there.`],
+      waiting: ["Waiting", "It stopped and is waiting for input in its terminal."],
+    }[kind];
+    const age = needWaitingAge(since);
+    const name = seat.logicalId ?? seat.session;
+    const canRoutePrompt = kind === "permission" || kind === "mcp";
+    const status = canRoutePrompt ? this.readPermissionSeatStatus(cx, seat) : null;
+    const routing = supportsPermissionRouting(status);
+    const receipt = this.permissionRoutingReceipt(seat);
+    const noDefault = routing && !status.runner && status.runtime === "claude-code"
+      && permissionRoutingValue(status, this.pageHealthz(cx)?.semver) === "Not sent to anyone";
+    const deliveryWords = recipient ? `OpenRig sent this ask to ${recipient}.`
+      : noDefault ? `OpenRig didn't send this ask to anyone, because no one is chosen to answer ${name}'s prompts.` : null;
+    return v_flex().id(`prompt-card-${n.id}`).relative().min_w(0).gap(8).py(16).px(20).bg(t.background).border_1().border_color(t.border).rounded(8)
+      .child(div().id(`prompt-tier-bar-${n.id}`).absolute().left(0).top(6).bottom(6).w(3).bg(t.blocked))
+      .child(h_flex().gap(8).items_center()
+        .child(this.plain(t, "Seat waiting").text_color(t.blocked))
+        .child(this.dim(t, words[0])))
+      .child(this.plain(t, n.summary).text_size(15))
+      .child(this.plain(t, words[1]))
+      .when(!!deliveryWords && !receipt, el => el.child(this.plain(t, deliveryWords)))
+      .child(h_flex().gap(6).items_center().flex_wrap().text_size(12).text_color(t.muted)
+        .child(svg(icon("rig-seat")).size(12).flex_none())
+        .child(`${name} · ${seat.rig} · waiting ${age}`))
+      .child(h_flex().gap(8).flex_wrap().items_center()
+        .child(this.button(t, `prompt-open-${n.id}`, "Open its terminal", (_e, next) => this.openAskerSeat(next ?? cx, n), { primary: true }))
+        .when(routing && !!this.config?.person, el => el.child(this.button(t, `prompt-route-${n.id}`, "Send its prompts to me…", () => this.openPermissionRouting(seat), { small: true }))))
+      .when(!!receipt, el => el.child(this.dim(t, receipt.text)))
+      .child(this.dim(t, "Herdrig can't see the question itself, so it can't answer it here."));
+  }
+
+  openPermissionRouting(target) {
+    this.open({ mod: MOD_IDS.menu, kind: "dialog", width: 460, height: 360,
+      props: { target, step: { action: PERMISSION_ROUTING_ACTION, confirm: true } } });
+  }
+
+  permissionRoutingReceipt(target) {
+    const conn = target.conn ?? this.activeConnId();
+    const receipt = shared("rig.permissionRoutingReceipts")?.[permissionRoutingReceiptKey({ ...target, conn })];
+    if (!receipt || receipt.rigId !== target.rigId || Date.now() - receipt.at >= STATUS_MS) return null;
+    return JSON.stringify(receipt.identity) === JSON.stringify(rowsIdentityOf(this.config, conn)) ? receipt : null;
+  }
+
+  readPermissionSeatStatus(cx, target) {
+    const path = permissionSeatStatusPath(target.session);
+    const receipt = this.permissionRoutingReceipt(target);
+    const readAgain = !!receipt && this.cache?.[path]?.data && this.cache[path].at < receipt.at && !this.cache[path].loading;
+    const value = this.read(cx, path, Boolean(readAgain)).data;
+    if (!value || (target.rigId && value.rig_id && value.rig_id !== target.rigId)) return null;
+    return value;
+  }
+
+  permissionRoutingRow(t, cx, target, status) {
+    const participants = status.permissions_to === null ? this.read(cx, "/api/gateway/participants").data : null;
+    const value = permissionRoutingValue(status, this.pageHealthz(cx)?.semver, participants?.default?.id);
+    const receipt = this.permissionRoutingReceipt(target);
+    return v_flex().id("seat-permission-routing").gap(6)
+      .child(h_flex().gap(8).items_center().flex_wrap()
+        .child(this.dim(t, "Permission prompts")).child(this.plain(t, value))
+        .when(!!this.config?.person, el => el.child(this.button(t, "seat-permission-routing-change", "Change…", () => this.openPermissionRouting(target), { small: true }))))
+      .when(!!receipt, el => el.child(this.dim(t, receipt.text)));
   }
 
   healthNeedsLine(t, n) {
@@ -5589,8 +5682,8 @@ export default class RigView extends View {
     const logical = resolved.found ? resolved.seat.logicalId : String(owner ?? "the asking seat").split("@")[0].replace(/-/g, ".");
     const requestLine = ownerRun ? `${logical} is asking you to do this yourself. Reply with what you did or what you found, or say why not.` : `Reply to ${logical} with your answer, or what you did.`;
     const rig = resolved.found ? resolved.seat.rig : String(owner ?? "").split("@").slice(1).join("@");
-    const at = n.at ?? queueRow?.tsUpdated, timestamp = Date.parse(at ?? ""), elapsed = Math.max(0, Date.now() - timestamp);
-    const age = !Number.isFinite(timestamp) ? "unknown duration" : elapsed < 60000 ? "less than a minute" : elapsed < 3600000 ? `${Math.floor(elapsed / 60000)} min` : `${Math.floor(elapsed / 3600000)} h`;
+    const at = n.at ?? queueRow?.tsUpdated;
+    const age = needWaitingAge(Date.parse(at ?? ""));
     const projectName = typeof n.project === "string" ? n.project : n.project?.name ?? n.project?.id;
     const project = projectName && !/^(default|unknown|none)$/i.test(projectName.trim()) ? projectName : null;
     const humanDetail = queueRow?.humanDetail ?? n.humanDetail;

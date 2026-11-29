@@ -18,8 +18,9 @@ import { View, div, svg } from "gpui-kit";
 import {readRestorePlan,readConversationRollCall,restorePlanIdentity,restorePlanView,rollCallView} from './rig-resume.js';
 import { sharedLoopbackDaemonUrl, sharedRigData, canOfferRigResume, requestFailed, requestWhat, withFocusContext, releaseFocusTargets } from "./rig-lib.js";
 import { sendStuckLines } from "./rig-lib.js";
+import { PERMISSION_ROUTING_ACTION, permissionDefaultWords, permissionRoutingReceiptKey, permissionSeatStatusPath, supportsPermissionRouting, isValidSessionName } from "./rig-lib.js";
 import { timezoneValue } from "./rig-time.js";
-import { registerRigRouting, stampRows, messageDialogSpace, ROWS_STALE, tabPagesScrub } from "./rig-lib.js";
+import { registerRigRouting, stampRows, messageDialogSpace, ROWS_STALE, tabPagesScrub, rowsIdentityOf } from "./rig-lib.js";
 import { targetConnection, pickRig, configOfConnection, adoptConnection, UNKNOWN_CONNECTION, NO_CONNECTION, commandFor, operatorCommandFor, tuiCommandFor, connectionBoxLabel, logExecError, plainExecError, parseExecTimeout, isKnownUnsentError, unsentErrorMessage } from "./rig-connections.js";
 import { typeahead } from "./rig-typeahead.js";
 import { revealAfterKey } from "./rig-scroll-reveal.js";
@@ -445,6 +446,10 @@ export default class RigMenu extends View {
       }
 
       if (step?.action === "resume") await this.loadResumePlan(cx);
+      if (step?.action === PERMISSION_ROUTING_ACTION) await this.loadPermissionRouting(cx);
+      if (!step && props()?.target?.kind === "seat" && !props().target.terminal && this.config?.person) {
+        await this.loadPermissionSeat(cx, props().target);
+      }
       if (step?.action === "change-model") await this.loadSwapRepresentative();
       if (this.gone) return;
       const guardTarget=props()?.target;
@@ -1137,6 +1142,128 @@ export default class RigMenu extends View {
     try { return JSON.parse(r.stdout); } catch (_) { return null; }
   }
 
+  async loadPermissionRouting(cx) {
+    const target = props()?.target;
+    this.permissionRouting = { loading: true };
+    const unavailable = "This OpenRig doesn't report permission routing for this seat.";
+    try {
+      const root = await this.currentConfig();
+      const conn = targetConnection(root, target);
+      if (!conn.ok) throw new Error(conn.reason);
+      if (!root.person) throw new Error(NO_PERSON);
+      if (!isValidSessionName(target?.session)) throw new Error(unavailable);
+      const cli = readCommand(conn.config, ["seat", "set-permissions-to", "--help"], { env: ["OPENRIG_HOST_SELECTED=local"] });
+      const help = await execFor(conn.config)(cli.command, cli.args, { timeout: 10000 });
+      if (help?.code !== 0 || !["--to", "--clear", "--operator"].every(flag => String(help.stdout ?? "").includes(flag))) throw new Error(unavailable);
+      const versionCommand = readCommand(conn.config, ["--version"]);
+      const [status, roster, participants, versionResult] = await Promise.all([
+        this.read(["seat", "status", target.session]),
+        this.read(["gateway", "human", "list"]),
+        this.read(["gateway", "participants"]),
+        execFor(conn.config)(versionCommand.command, versionCommand.args, { timeout: 10000 }).catch(() => null),
+      ]);
+      if (!supportsPermissionRouting(status) || (target.rigId && status.rig_id !== target.rigId)) throw new Error(unavailable);
+      if (!Array.isArray(roster?.humans)) throw new Error("OpenRig couldn't read the list of registered people.");
+      const people = roster.humans.map(human => human?.entityId)
+        .filter(id => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id)).map(id => `${id}@external`);
+      const current = status.permissions_to;
+      const selected = current === null && people.includes(root.person) ? root.person : current;
+      const defaultPerson = participants?.default?.id;
+      const version = versionResult?.code === 0 ? String(versionResult.stdout ?? "").trim() : null;
+      if (this.gone) return;
+      this.permissionRouting = { current, selected, people, defaults: permissionDefaultWords(status, version, defaultPerson) };
+    } catch (error) {
+      if (this.gone) return;
+      this.permissionRouting = { error: plainExecError(error, { kind: "read" }) };
+    }
+    cx.notify();
+  }
+
+  /** A passive popup uses the same read-only seat-status route as the seat page. */
+  async loadPermissionSeat(cx, target) {
+    if (!isValidSessionName(target.session)) return;
+    let timedOut = false;
+    const read = async () => {
+      const own = targetConnection(await this.currentConfig(), target);
+      if (!own.ok || !own.config.daemonUrl || this.gone || timedOut) return;
+      const response = await fetchFor(own.config)(`${own.config.daemonUrl}${permissionSeatStatusPath(target.session)}`);
+      if (!response.ok) return;
+      return response.json();
+    };
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = cx.timer?.after?.(2000, () => { timedOut = true; resolve(); }, { owner: null });
+    });
+    try {
+      const status = await Promise.race([read(), deadline]);
+      if (status && !this.gone && (!target.rigId || status.rig_id === target.rigId)) this.permissionSeat = status;
+    } catch (_) { /* Optional action. */ }
+    finally { timer?.cancel?.(); }
+  }
+
+  canSavePermissionRouting() {
+    const value = this.permissionRouting;
+    return Boolean(value?.people && !value.uncertain && value.selected !== value.current
+      && this.config?.person && (value.selected === null || value.people.includes(value.selected)));
+  }
+
+  savePermissionRouting(cx, target) {
+    if (target?.kind !== "seat" || !isValidSessionName(target.session) || !this.canSavePermissionRouting()) return;
+    const model = this.permissionRouting;
+    const person = this.config.person;
+    const selected = model.selected;
+    const option = selected === null ? ["--clear"] : ["--to", selected];
+    const args = ["seat", "set-permissions-to", ...option,
+      "--reason", `Chosen in Herdr by ${person}`, "--operator", person, "--json", "--", target.session];
+    this.run(cx, "Saving", async task => {
+      const result = await this.write(args, undefined, task);
+      if (!result.ok && !result.uncertain) return result;
+      let status;
+      try { status = await this.read(["seat", "status", target.session]); } catch (_) { /* Unknown outcome is handled below. */ }
+      if (!status || (target.rigId && status.rig_id !== target.rigId) || status.permissions_to !== selected) {
+        model.uncertain = true;
+        return { ok: false, text: "OpenRig didn't confirm the change. Check the seat page before trying again." };
+      }
+      if (this.gone) return null;
+      const name = target.logicalId ?? target.session;
+      const text = selected === null ? `OpenRig's default applies to ${name} now.`
+        : `${selected} answers ${name}'s permission prompts now. This one is still in its terminal; the next one comes here with Allow and Deny.`;
+      const at = Date.now();
+      const receipts = Object.fromEntries(Object.entries(shared("rig.permissionRoutingReceipts") ?? {})
+        .filter(([, receipt]) => at - receipt.at < 60000));
+      receipts[permissionRoutingReceiptKey(target)] = { selected, text, at, rigId: target.rigId, identity: rowsIdentityOf(this.config, target.conn) };
+      setShared("rig.permissionRoutingReceipts", receipts);
+      return { ok: true, text };
+    }, { dismissOnSuccess: true });
+  }
+
+  permissionRoutingForm(t, target) {
+    const value = this.permissionRouting;
+    if (value?.error) return div().text_color(t.blocked).child(plainError(value.error).text);
+    if (!value || value.loading) return div().text_color(t.dim).child("Reading who answers its prompts…");
+    const name = target.logicalId ?? target.session;
+    const you = this.config?.person;
+    const others = value.people.filter(person => person !== you);
+    const choice = (label, to, id, detail = null) => {
+      const checked = to === value.selected;
+      const content = h_flex().gap(8).items_start()
+        .child(div().size(12).mt(2).flex_none().rounded(6).border_1().border_color(checked ? t.accent : t.dim)
+          .flex().items_center().justify_center().when(checked, el => el.child(div().size(6).rounded(3).bg(t.accent))))
+        .child(v_flex().min_w(0).gap(3).child(div().child(label))
+          .when(Boolean(detail), el => el.child(div().text_size(12).text_color(t.dim).child(detail))));
+      return this.dialogButton(t, div().id(id).px(8).py(4).rounded(4).border_1().border_color(checked ? t.accent : t.border),
+        null, (_event, cx) => { value.selected = to; cx.notify(); }, Boolean(this.busy || value.uncertain), content);
+    };
+    return v_flex().min_h(0).gap(8)
+      .child(div().child(`When ${name} stops to ask before using a tool, OpenRig sends the question to this person as a request with Allow and Deny.`))
+      .child(v_flex().max_h(155).overflow_y_scroll().gap(4)
+        .when(value.people.includes(you), el => el.child(choice(`${you} (you) · Recommended`, you, "permission-routing-you")))
+        .when(others.length > 0, el => el
+          .child(div().text_color(t.dim).child("Someone else"))
+          .children(others.map((person, index) => choice(person, person, `permission-routing-person-${index}`))))
+        .child(choice("OpenRig's default", null, "permission-routing-default", value.defaults.detail)));
+  }
+
   /** Runs one step of a dialog on its own task. `kind` names the step: it is on EVERY result, including one built from a throw, so the dialog always knows which step a failed result came from (a Retry re-runs that step and no other). */
   run(cx, label, work, { dismissOnSuccess = false, kind = null } = {}) {
     if (this.gone) return;
@@ -1195,7 +1322,6 @@ export default class RigMenu extends View {
   }
 
   async readResumePlan(target, reviewedConfig = null) {
-    if (props().step?.planConn) target = { ...target, conn: props().step.planConn };
     const root = await this.currentConfig(target.conn);
     if (reviewedConfig && !sameDialogConfig(reviewedConfig, root, target.conn)) throw new Error(CONFIG_CHANGED_OPEN);
     const conn = targetConnection(root,target);
@@ -1208,7 +1334,9 @@ export default class RigMenu extends View {
   async loadResumePlan(cx) {
     const ticket=this.resumePlanTicket={};this.resumePlan={loading:true};cx.notify();
     try{
-      const {plan, root}=await this.readResumePlan(complete(props().target,this.config));
+      const { target, step } = props();
+      const planTarget = step?.planConn ? { ...target, conn: step.planConn } : target;
+      const {plan, root}=await this.readResumePlan(complete(planTarget,this.config));
       if(this.gone||this.resumePlanTicket!==ticket)return;
       this.resumePlan=plan;this.resumePlanConfig=root;
     }catch(error){if(!this.gone&&this.resumePlanTicket===ticket)this.resumePlan={error:plainExecError(error,{kind:'read'})};}
@@ -1333,6 +1461,9 @@ export default class RigMenu extends View {
       return out;
     }
     if (target.kind === "seat" || target.kind === "cell") {
+      if (target.kind === "seat" && this.config?.person && supportsPermissionRouting(target.permissionSeat ?? this.permissionSeat)) {
+        item("rig-reply", "Who answers its permission prompts…", () => dialog(target, { action: PERMISSION_ROUTING_ACTION, confirm: true }, 360));
+      }
       const stoppedSeat = isStopped(target);
       let typingGuardItem=null;
       if(target.allSeats){
@@ -1959,7 +2090,7 @@ export default class RigMenu extends View {
   /** Whether the failed result may be retried from this dialog. A Retry re-runs the step that failed and never a later, more destructive one: in the Delete dialog (which also offers Archive, with its own pause) only a result that came from the DELETE step has a Retry, so a failed pause or archive can never lead to `rig down --delete` without the person pressing Delete. */
   retryable(step) {
     const r = this.result;
-    if (!r || r.ok || RESEND_UNSAFE.has(step.action)) return false;
+    if (!r || r.ok || step.action === PERMISSION_ROUTING_ACTION || RESEND_UNSAFE.has(step.action)) return false;
     if (step.action === "delete-rig") return r.kind === "delete";
     return true;
   }
@@ -2084,6 +2215,10 @@ export default class RigMenu extends View {
       return;
     }
     if (this.gone || this.busy) return;
+    if (step.action === PERMISSION_ROUTING_ACTION) {
+      this.savePermissionRouting(cx, target);
+      return;
+    }
     if(step.action==='confirm-seat-compaction'){
       if(!step.token||this.compactionConfirmed)return;
       this.compactionConfirmed=true;
@@ -2857,6 +2992,7 @@ export default class RigMenu extends View {
         : result.ok && result.json?.deleted && !result.json?.deleteBlocked && !result.json?.errors?.length
           ? `${target.rig} deleted` : `Couldn't delete ${target.rig}`
       : step.action === 'confirm-seat-compaction' ? (this.compactionStartUncertain?step.start?.uncertainTitle:null)??step.copy?.title??'Compact this seat?'
+      : step.action === PERMISSION_ROUTING_ACTION ? `Who answers ${target.logicalId ?? target.session}'s permission prompts?`
       : step.action === "typing-guard" ? "Typing guard"
       : step.action === "close-old-views" ? (step.closeOnly ? "Close OpenRig's views?" : "Leave OpenRig's Rig layout?")
       : step.action === "spaces-list" ? (step.copy?.title ?? "Spaces list")
@@ -2870,6 +3006,7 @@ export default class RigMenu extends View {
     let body = null;
     if(step.action==='confirm-seat-compaction')body=div().text_size(12).text_color(this.compactionStartMessage?t.blocked:t.muted)
       .child(this.compactionStartMessage??(this.compactionStarting?step.start.starting:step.copy?.body??''));
+    else if(step.action===PERMISSION_ROUTING_ACTION)body=this.permissionRoutingForm(t,target);
     else if(step.action==='typing-guard')body=this.result?null:div().child(step.confirmationText??TYPING_GUARD_TIP);
     else if(step.action==="close-old-views"){
       const choices=this.oldStripChoices;
@@ -3021,7 +3158,8 @@ export default class RigMenu extends View {
       if (step.planConn) body = v_flex().gap(8).child(body).child(div().text_color(t.muted).child("Open this rig in Topology to resume it."));
     }
     const swapPlan = step.action === "change-model" ? this.swapPlan(target) : null;
-    const confirmLabel = step.action === "change-model"
+    const confirmLabel = step.action === PERMISSION_ROUTING_ACTION ? "Save"
+      : step.action === "change-model"
       ? swapPlan.buttonLabel
       : step.action === 'confirm-seat-compaction' ? step.copy?.confirm??'Compact now'
       : step.action === "typing-guard" ? (step.mode==='off'?'Turn it off':'Replace')
@@ -3044,6 +3182,7 @@ export default class RigMenu extends View {
       : null);
     const swapTooltip = (!this.swapLeadPending && swapPlan?.routingError) || swapProblem;
     const reviewFailed = !!swapProblem || Boolean(swapPlan && !swapPlan.recipient) || step.action==='resume'&&this.resumePlan?.ready!==true
+      || step.action===PERMISSION_ROUTING_ACTION && !this.canSavePermissionRouting()
       ||(step.load === "pause" || ["pause", "archive-rig", "delete-rig"].includes(step.action)) && !this.reviewReady()
       ||step.action==='close-old-views'&&!this.oldStripCloseOnly(step)&&!this.oldStripChoices?.some(choice=>choice.name===this.oldStripLayout); // No implicit layout choice.
     // change-model: after a failure that MAY have left, no second queue button (RESEND_UNSAFE); after a refusal that sent nothing it stays (nothing could have arrived).
@@ -3104,7 +3243,8 @@ export default class RigMenu extends View {
           }
         }
       })
-      .child(div().id("rig-dialog-title").flex_none().text_size(14).font_semibold().child(title))
+      .child(div().id("rig-dialog-title").flex_none().text_size(14)
+        .when(step.action !== PERMISSION_ROUTING_ACTION, el => el.font_semibold()).child(title))
       // Read why the send was refused before editing it. This viewport is bounded; the draft owns spare height.
       .when((messageComposer || heldDraft) && (!!this.result || !!this.busy), el => el.child(v_flex().id("rig-dialog-body").flex_none().max_h(96).min_h(24)
         // The native scrollbar helper adds a size-full area. A plain capped scroll keeps short held receipts intrinsic.

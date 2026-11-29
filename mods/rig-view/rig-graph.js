@@ -7,7 +7,7 @@ import {GraphMotion,GRAPH_FADE_MS} from "./rig-graph-state.js";
 import {GraphWorkProjection,WORK_PULSE,graphTasksByDestination,graphWorkForSeat,graphWorkPairTip} from "./rig-graph-work.js";
 import {statusMarkElement,seatStatus,statusLook,counted,singleLineText} from "./rig-lib.js";
 import {statusWord} from "./rig-words.js";
-import {fitGraphZoom,graphWindowGeometry,normalizeGraphWindow,panGraphWindow,scaleGraphWindow,zoomGraphWindow} from "./rig-graph-window.js";
+import {fitGraphZoom,graphWindowGeometry,normalizeGraphWindow,panGraphWindow,scaleGraphWindow,stepGraphZoom,zoomGraphWindow} from "./rig-graph-window.js";
 import {dragStarted,graphSeatBlocks,landingSlot,moveGraphBlock,reconcileGraphOrder} from "./rig-graph-drag.js";
 
 export const GRAPH_EDGE_LOOK={
@@ -102,12 +102,12 @@ export function handoffAgo(seconds) {
 
 export class RigGraph{
   constructor(){this.width=960;this.motion=new GraphMotion();this.selected=null;this.hovered=null;this.eventCursor=0;this.workProjection=new GraphWorkProjection();this.workRoutes=new Map();}
-  reset(){this.workPulseTimer?.cancel?.();this.workPulseTimer=null;this.workPulseUntil=null;this.workPulseEpoch=(this.workPulseEpoch??0)+1;this.motion.leave();this.active=false;this.workProjection.reset();this.workRoutes.clear();this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;}
+  reset(){this.workPulseTimer?.cancel?.();this.workPulseTimer=null;this.workPulseUntil=null;this.workPulseEpoch=(this.workPulseEpoch??0)+1;this.motion.leave();this.active=false;this.workProjection.reset();this.workRoutes.clear();this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;}
   render(t,cx,graph,{id,assets,running=false,reducedMotion=false,events=[],workRows=[],workReady=true,open,menu,windowKey,windowState,onWindowChange,pageHeight,now=Date.now()}={}){
     const schedule=(ms,fn)=>this.liveCx.timer.after(ms,live=>{this.liveCx=live;fn();}),notify=()=>this.liveCx?.notify?.();
     this.liveCx=cx;
     if(this.windowKey!==windowKey){
-      this.windowKey=windowKey;this.pan=null;this.windowUndo=null;this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;
+      this.windowKey=windowKey;this.pan=null;this.windowUndo=null;this.windowDrag=null;this.windowResize=null;this.nodeDrag=null;this.moveMenu=null;this.hoverUntilMove=null;this.waitForGraphHover=false;
     }
     const {lines:work}=running?this.workProjection.read(graph,workRows,now,{ready:workReady,reducedMotion}):{lines:[]};
     const workKey=JSON.stringify(work.map(line=>line.key).sort());
@@ -160,10 +160,9 @@ export class RigGraph{
     const layout=this.scaledGraph.layout, width=layout.width;
     const panBy=(delta,cx)=>{this.pan=panGraphWindow(geometry,delta).pan;cx.notify();};
     const setZoom=(target,cx,at={x:viewport.width/2,y:viewport.height/2})=>{
-      const step=Math.max(50,Math.min(200,target));
-      if(step===zoom)return;
-      this.pan=zoomGraphWindow(viewportAt(step),content,geometry,step,at).pan;
-      saveWindow({...windowState,v:1,zoom:step},cx);
+      if(target===zoom)return;
+      this.pan=zoomGraphWindow(viewportAt(target),content,geometry,target,at).pan;
+      saveWindow({...windowState,v:1,zoom:target},cx);
     };
     const mono=settings()?.font_family??"monospace";
     if(reducedMotion){this.motion.entering=false;this.motion.started=true;}
@@ -224,10 +223,10 @@ export class RigGraph{
       const plan=orderFor(kind,member),slot=plan?.blocks.findIndex(block=>block.includes(member))??-1;
       if(!interactive||!event.position||slot<0||plan.blocks.length<2)return;
       const local=event.local_position;
-      const origin={x:box.x+(local?.x??box.w/2),y:box.y+(local?.y??box.h/2)};
-      this.nodeDrag={kind,member,box,plan,slot,initialSlot:slot,origin,start:event.position,pan:geometry.pan,
-        freeze:this.slowRouting,originalLayout:base,
-        slots:plan.boxes.map(b=>({x:b.x+b.w/2,y:b.y+b.h/2}))};
+      const cursor={x:box.x+(local?.x??box.w/2),y:box.y+(local?.y??box.h/2)};
+      const slots=plan.boxes.map(b=>({x:b.x+b.w/2,y:b.y+b.h/2}));
+      this.nodeDrag={kind,member,box,plan,slot,initialSlot:slot,origin:slots[slot],cursor,start:event.position,
+        pan:geometry.pan,inset:geometry.inset,freeze:this.slowRouting,originalLayout:base,slots};
       this.hovered=null;this.detail=null;
       cx.notify();
     };
@@ -271,7 +270,7 @@ export class RigGraph{
         if(interactive){
           const steps={left:{x:-48,y:0},right:{x:48,y:0},up:{x:0,y:-48},down:{x:0,y:48}};
           if(e.modifiers?.shift&&steps[key]){cx.stop_propagation?.();panBy(steps[key],cx);return;}
-          const target=key==="+"||key==="="?zoom+10:key==="-"?zoom-10:key==="0"?fitGraphZoom(fullViewport,content):key==="1"?100:null;
+          const target=key==="+"||key==="="?stepGraphZoom(zoom,1):key==="-"?stepGraphZoom(zoom,-1):key==="0"?fitGraphZoom(fullViewport,content):key==="1"?100:null;
           if(target!==null){cx.stop_propagation?.();setZoom(target,cx);return;}
         }
         if(key==="escape"){this.selected=null;this.hovered=null;this.detail=null;cx.stop_propagation?.();cx.notify();}
@@ -302,7 +301,7 @@ export class RigGraph{
         .transition("opacity",{duration:200,delay,easing:"ease-out"}).transition("top",{duration:200,delay,easing:"ease-out"});
     };
     const dragging=this.nodeDrag?.moved?this.nodeDrag:null;
-    const showHover=!this.nodeDrag&&!this.hoverUntilMove;
+    const showHover=!this.nodeDrag&&!this.hoverUntilMove&&!this.moveMenu&&!this.waitForGraphHover;
     const floating=[];
     const drawNode=(element,ghost,lifted=false)=>{
       if(!ghost){root.child(element);return;}
@@ -581,13 +580,26 @@ export class RigGraph{
     if(this.moveMenu&&onWindowChange){
       const picked=this.moveMenu,plan=orderFor(picked.kind,picked.member);
       const at=plan?.blocks.findIndex(block=>block.includes(picked.member))??-1;
-      const entry=(key,label,enabled,action)=>div().id(id+"-move-"+key).px(8).py(4).text_size(11)
+      const entry=(key,label,enabled,action)=>h_flex().id(id+"-move-"+key).h(26).px(8).items_center().text_size(11)
         .text_color(enabled?t.foreground:t.dim).child(label)
         .when(enabled,el=>el.cursor_pointer().on_click((_e,cx)=>{cx.stop_propagation?.();action(cx);}));
-      const popup=v_flex().id(id+"-move-menu").absolute().left(Math.max(0,picked.x)).top(picked.y).w(138)
+      const seatActions=picked.kind==="seat",menuWidth=138,menuHeight=seatActions?133:80;
+      const left=geometry.pan.x-geometry.inset.x,top=geometry.pan.y-geometry.inset.y;
+      const x=Math.max(left,Math.min(picked.x,left+viewport.width-menuWidth));
+      const preferredY=picked.y+menuHeight<=top+viewport.height?picked.y:picked.y-menuHeight;
+      const y=Math.max(top,Math.min(preferredY,top+viewport.height-menuHeight));
+      const popup=v_flex().id(id+"-move-menu").absolute().left(x).top(y).w(menuWidth).h(menuHeight)
         .rounded(5).bg(t.background).border_1().border_color(t.border)
         .on_mouse_down("left",(_e,cx)=>cx.stop_propagation?.());
-      if(picked.kind==="seat")popup.child(entry("open","Open seat",Boolean(open),cx=>{this.moveMenu=null;open?.(layout.ent[picked.member]);cx.notify();}));
+      if(seatActions){
+        const seat=layout.ent[picked.member];
+        popup.child(entry("open","Open seat",Boolean(open&&seat),cx=>{this.moveMenu=null;open?.(seat);cx.notify();}))
+          .child(entry("actions","Seat actions…",Boolean(menu&&seat),cx=>{
+            this.moveMenu=null;this.waitForGraphHover=true;this.hovered=null;this.detail=null;
+            menu?.(seat);cx.notify();
+          }))
+          .child(div().h(1).bg(t.border));
+      }
       const horizontal=picked.kind==="pod";
       popup.children([
         entry("previous",horizontal?"Move left":"Move up",at>0,cx=>moveBy(picked.kind,picked.member,-1,cx)),
@@ -625,9 +637,9 @@ export class RigGraph{
       })));
       else if(windowState)controls.child(layoutCommand("Custom layout",link("layout-reset","Reset","Reset the graph layout",resetLayout)));
       controls.children([
-        button("zoom-out","−","Zoom out (−)",cx=>setZoom(zoom-10,cx),zoom>50),
-        button("zoom-value",zoom+"%","Original size (1)",cx=>setZoom(100,cx)),
-        button("zoom-in","+","Zoom in (+)",cx=>setZoom(zoom+10,cx),zoom<200),
+        button("zoom-out","−","Zoom out (−)",cx=>setZoom(stepGraphZoom(zoom,-1),cx),zoom>50),
+        button("zoom-value",zoom+"%",zoom<50?"Fitted to the graph.":"Original size (1)",cx=>setZoom(100,cx)),
+        button("zoom-in","+","Zoom in (+)",cx=>setZoom(stepGraphZoom(zoom,1),cx),zoom<200),
         button("zoom-fit","Fit","Fit the graph (0)",cx=>setZoom(fitGraphZoom(fullViewport,content),cx)),
       ]);
     }
@@ -649,11 +661,13 @@ export class RigGraph{
         });
       }
       this.pan=newPan;
-      drag.delta={x:event.position.x-drag.start.x+newPan.x-drag.pan.x,y:event.position.y-drag.start.y+newPan.y-drag.pan.y};
-      const pointer={x:drag.origin.x+drag.delta.x,y:drag.origin.y+drag.delta.y};
+      drag.delta={x:event.position.x-drag.start.x+newPan.x-drag.pan.x+drag.inset.x-geometry.inset.x,
+        y:event.position.y-drag.start.y+newPan.y-drag.pan.y+drag.inset.y-geometry.inset.y};
+      const pointer={x:drag.cursor.x+drag.delta.x,y:drag.cursor.y+drag.delta.y};
       const over=layout.pods.find(pod=>pointer.x>=pod.x&&pointer.x<=pod.x+pod.w&&pointer.y>=pod.y&&pointer.y<=pod.y+pod.h);
       drag.invalid=drag.kind==="seat"&&over&&over.id!==drag.plan.pod.id;
-      drag.pending=drag.invalid?drag.initialSlot:landingSlot(drag.slots,pointer,drag.pending??drag.slot);
+      const anchor={x:drag.origin.x+drag.delta.x,y:drag.origin.y+drag.delta.y};
+      drag.pending=drag.invalid?drag.initialSlot:landingSlot(drag.slots,anchor,drag.pending??drag.slot);
       const applySlot=()=>{
         if(drag.slot===drag.pending)return;
         drag.slot=drag.pending;
@@ -708,14 +722,14 @@ export class RigGraph{
       .on_scroll_wheel((event,cx)=>{
         const delta=event.delta??{x:0,y:0},mods=event.modifiers??{};
         if(mods.control||mods.platform){
-          if(delta.y){cx.stop_propagation?.();setZoom(zoom+Math.sign(delta.y)*10,cx,point(event));}
+          if(delta.y){cx.stop_propagation?.();setZoom(stepGraphZoom(zoom,Math.sign(delta.y)),cx,point(event));}
         }else if((mods.shift?geometry.max.x:geometry.max.y)||delta.x&&geometry.max.x){
           cx.stop_propagation?.();panBy(mods.shift?{x:-(delta.x||delta.y),y:0}:{x:-delta.x,y:-delta.y},cx);
         }
       })
       .child(root.absolute().left(inset.x-pan.x).top(inset.y-pan.y).w(base.width*scale));
     if(typeof clip.on_pinch==="function")clip.on_pinch((event,cx)=>{
-      if(event.delta){cx.stop_propagation?.();setZoom(zoom+Math.sign(event.delta)*10,cx,point(event));}
+      if(event.delta){cx.stop_propagation?.();setZoom(stepGraphZoom(zoom,Math.sign(event.delta)),cx,point(event));}
     });
     const resize=(kind,value)=>div().on_mouse_down("left",(event,cx)=>{
       cx.stop_propagation?.();
@@ -793,13 +807,18 @@ export class RigGraph{
       .on_mouse_down_out((_event,cx)=>cancel(cx))
       .on_mouse_down("right",(_event,cx)=>cancel(cx))
       .on_mouse_down("middle",(_event,cx)=>cancel(cx));
+    // Window-level moves also fire over the popup. Only a move delivered to the graph restores hover.
+    const restoreHover=(_event,cx)=>{
+      if(this.waitForGraphHover){this.waitForGraphHover=false;cx.notify();}
+    };
     if(typeof frame.on_window_mouse_move==="function"&&typeof frame.on_window_mouse_up==="function"){
+      frame.on_mouse_move?.(restoreHover);
       frame.on_window_mouse_move((event,cx)=>{
         if(this.nodeDrag&&event.pressed_button!=="left"){cancelNode(cx);return;}
         move(event,cx);
       }).on_window_mouse_up("left",end);
     }else if(typeof frame.on_mouse_move==="function"&&typeof frame.on_mouse_up==="function"){
-      frame.on_mouse_move(move).on_mouse_up("left",end)
+      frame.on_mouse_move((event,cx)=>{restoreHover(event,cx);move(event,cx);}).on_mouse_up("left",end)
         .on_hover((on,cx)=>{
           if(on)return;
           if(this.nodeDrag?.moved&&!this.dragLeaveTip){
@@ -875,10 +894,10 @@ export class RigGraph{
       .child(div().flex_1())
       .child(div().text_size(11).text_color(t.dim).child("Esc closes · ← → next seat"));
     const panel=v_flex().id(panelId).w_full().rounded(8).border_1().border_color(t.border).child(header);
-    if(layout.width<520)return panel.child(v_flex().gap(12).px(12).pb(12).child(card)
+    if(this.width<520)return panel.child(v_flex().gap(12).px(12).pb(12).child(card)
       .child(list("send","gives it work",senders)).child(list("watch","watches it",watching)));
 
-    const width=Math.min(layout.width,860),sideWidth=Math.min(170,Math.floor((width-304)/2));
+    const width=Math.min(this.width,860),sideWidth=Math.min(170,Math.floor((width-304)/2));
     const left=12,right=width-sideWidth-12;
     const cardW=Math.min(300,width-2*(sideWidth+48)),cardX=(width-cardW)/2,cardY=38;
     const height=40+30*Math.max(countRows("send",senders),countRows("watch",watching));
