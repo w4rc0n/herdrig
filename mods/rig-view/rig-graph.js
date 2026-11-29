@@ -408,7 +408,7 @@ export class RigGraph{
         :(line.pulseUntil!==null||line.status==='active')?'open task, seat working':'open task';
       workLegend.set(label,{color:t[line.color],width:2,dashed:line.dashed});
       if(nativeInk&&(!route.ink||route.ink.dashed!==line.dashed)){
-        const segments=graphWorkInk(route.points,px(2),{dashed:line.dashed});
+        const segments=graphWorkInk(route.points,px(2),{dashed:line.dashed,scale});
         const absolute=(segment,polygon)=>polygon.map(([x,y])=>[x+segment.x,y+segment.y]);
         let path;
         if(!line.dashed&&route.points.length>2&&route.plan?.type!=="heading-work"){
@@ -464,11 +464,15 @@ export class RigGraph{
       still.children([...steadyWork.values(),...(breathing?[breathing]:[])]);
       root.child(still);
     }else root.children([...steadyWork.values(),...(breathing?[breathing]:[])]);
-    if(running&&!layout.narrow)for(const path of this.motion.paths.values()){
+    if(running)for(const path of this.motion.paths.values()){
       const route=path.cross?null:graphWorkPath(layout,path.source,path.target);
-      if(!path.cross&&!route&&!path.packet)continue;
-      let points=route?.points??path.route?.points.map(point=>point.map(px));
-      const kind=route?.plan?.e.kind??path.route?.plan?.e.kind??"can_observe";
+      const baseRoute=path.cross?null:graphWorkPath(base,path.source,path.target)??graphHeadingWorkPath(base,path.source,path.target);
+      if((layout.narrow&&baseRoute?.plan?.type!=="heading-work")||(!path.cross&&!baseRoute)){
+        if(path.packet)path.packetRouteChanged=true;
+        continue;
+      }
+      let points=route?.points??baseRoute?.points.map(point=>point.map(px));
+      const kind=route?.plan?.e.kind??baseRoute?.plan?.e.kind??"can_observe";
       if(path.cross){const seat=layout.ent[path.target??path.source];if(!seat)continue;const x=seat.x+seat.w/2;
         points=path.target?[[x,0],[x,seat.y]]:[[x,seat.y],[x,0]];
       }
@@ -492,6 +496,11 @@ export class RigGraph{
         root.child(layer);
       }
       if(path.packet&&!reducedMotion){
+        const previous=path.route.points,current=baseRoute.points;
+        if(previous.length!==current.length||previous.some(([x,y],i)=>x!==current[i][0]||y!==current[i][1])){
+          path.packetRouteChanged=true;
+        }
+        if(path.packetRouteChanged)continue;
         const original=path.route.points[path.packetIndex];
         const point=original?.map(px);
         if(point){
@@ -517,7 +526,8 @@ export class RigGraph{
           .child(div().flex_none().text_size(px(11)).text_color(t.dim).child(counted(p.seats.length,"seat"))));
       drawNode(nodeMotion(header,"pod:"+p.id,headerY),podGhost);
       for(const seat of p.seats){const s=layout.ent[seat.lid],status=running?(seat.status??seatStatus(seat.node??{})):null;
-        const needs=["blocked","needs_input","attention_required"].includes(status),parts=seat.lid.split("."),model=singleLineText(String(seat.model??"").split("/").at(-1));
+        const needs=["blocked","needs_input","attention_required"].includes(status),parts=seat.lid.split(".");
+        const fullModel=singleLineText(seat.model??""),model=fullModel.split("/").at(-1);
         const watchers=layout.observers.get(seat.lid);
         const tags=layout.tags.get(seat.lid)??[],tasks=workBySeat.get(seat.lid);
         const seatGhost=ghostFor(p.id,seat.lid),ghost=podGhost??seatGhost,cardY=s.y+(ghost?.y??0);
@@ -547,7 +557,7 @@ export class RigGraph{
           .when(Boolean(watchers),e=>e.child(h_flex().flex_none().gap(3).items_center().when(showHover,el=>el.tooltip(counted(watchers,"observer")))
             .child(svg(`${assets}/rig-follow.svg`).size(11).text_color(t.dim)).child(div().text_size(10).text_color(t.dim).child(String(watchers)))))
         );
-        if(model)card.child(div().h(px(15)).truncate().when(showHover,el=>el.tooltip(model))
+        if(model)card.child(div().h(px(15)).truncate().when(showHover,el=>el.tooltip(fullModel))
           .text_size(px(11)).text_color(t.dim).child(model));
         if(tags.length)card.child(h_flex().gap(6).items_center().mt(3)
           .children(tags.slice(0,1).map(({peer,incoming,count})=>div().truncate().text_size(10.5).text_color(t.accent).cursor_pointer()
