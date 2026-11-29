@@ -1182,9 +1182,10 @@ export default class RigMenu extends View {
   /** A passive popup uses the same read-only seat-status route as the seat page. */
   async loadPermissionSeat(cx, target) {
     if (!isValidSessionName(target.session)) return;
+    const permissionTarget = { ...target, conn: adoptConnection(this.config, target.conn) };
     let timedOut = false;
     const read = async () => {
-      const own = targetConnection(await this.currentConfig(), target);
+      const own = targetConnection(await this.currentConfig(permissionTarget.conn), permissionTarget);
       if (!own.ok || !own.config.daemonUrl || this.gone || timedOut) return;
       const response = await fetchFor(own.config)(`${own.config.daemonUrl}${permissionSeatStatusPath(target.session)}`);
       if (!response.ok) return;
@@ -1462,7 +1463,10 @@ export default class RigMenu extends View {
     }
     if (target.kind === "seat" || target.kind === "cell") {
       if (target.kind === "seat" && this.config?.person && supportsPermissionRouting(target.permissionSeat ?? this.permissionSeat)) {
-        item("rig-reply", "Who answers its permission prompts…", () => dialog(target, { action: PERMISSION_ROUTING_ACTION, confirm: true }, 360));
+        const permissionTarget = { ...target, conn: adoptConnection(this.config, target.conn) };
+        if (targetConnection(this.config, permissionTarget).ok) {
+          item("rig-reply", "Who answers its permission prompts…", () => dialog(permissionTarget, { action: PERMISSION_ROUTING_ACTION, confirm: true }, 360));
+        }
       }
       const stoppedSeat = isStopped(target);
       let typingGuardItem=null;
