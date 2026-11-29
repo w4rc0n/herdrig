@@ -70,9 +70,15 @@ export class NeedsTracker {
       // on each box, so attaching to the first would be a wrong-box action. It keeps its own row instead.
       return ask.conn == null && matches.length > 1 ? null : (matches[0] ?? null);
     };
+    const adoptByConn = new Map();
+    const adoptionFor = (conn) => {
+      const key = conn ?? null;
+      if (!adoptByConn.has(key)) adoptByConn.set(key, connectionAdoption(topology, { conn: key, config }));
+      return adoptByConn.get(key);
+    };
     for (const ask of attention ?? []) {
       if (!ask?.id || isUpdateNeed(ask) || ["done", "closed", "denied", "canceled", "handed-off"].includes(ask.state)) continue;
-      const adopt = connectionAdoption(topology, { conn: ask.conn ?? null, config });
+      const adopt = adoptionFor(ask.conn);
       const session = ask.answer?.verb === "resolve" || ask.reply === "resolve" ? ask.waiting?.owner ?? ask.destinationSession : ask.asker ?? ask.sourceSession;
       const owner = seatOf(ask, session, adopt) ?? seatOf(ask, resolveAskerSeat(session, topology, ask.conn ?? null, config).seat?.session, adopt);
       const check = sweepFinding(ask);

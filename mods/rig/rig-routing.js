@@ -814,6 +814,7 @@ async function perform(host,config,request,rig,key,ambiguous=false,ambiguousReas
   if(live?.configInvalid) return fail(live.configInvalid);
   // ...and so does a CHANGED connection (another address, home or machine): the job still holds the rig and the space of the daemon it was queued for.
   if(!configUnchanged(host,config)) return fail("OpenRig's connection changed. No page was opened.");
+  if(!request.background&&!request.home&&requestRig(host,request,config).staleRigId) return fail(STALE_RIG_REFUSAL);
   const current=list(host,"spaces").find(s=>s.id===destination.id);
   if(!current) return fail("OpenRig's destination space closed before its page could open. Try again.");
   const routesNow=host.shared?.("rig.pageRoutes")??{},tabPagesNow=host.shared?.("rig.tabPages")??{};
@@ -899,7 +900,10 @@ export async function routeOpen(host,config,request={}){
   const preRig=selected.kind==="page"&&!selected.background&&!selected.home?requestRig(host,selected,config):null;
   if(preRig?.unownedNeed)return fail(preRig.ambiguousReason||AMBIGUOUS_NAME);
   if((host.routeOwner||!forward)&&!selected.background&&preRig&&!preRig.ambiguous&&preRig.conn&&config?.connectionId&&preRig.conn!==config.connectionId)return fail(OTHER_CONNECTION_REFUSAL);
+  if((host.routeOwner||!forward)&&!selected.background&&preRig?.ambiguous)return fail(preRig.ambiguousReason||AMBIGUOUS_NAME);
+  if(preRig?.staleRigId)return fail(STALE_RIG_REFUSAL);
   // A page with no entry is Topology, stamped with this connection when several are set up (an unstamped page names no OpenRig there).
+  // Synchronous refusals above return before this push; rig.tabPages is written only once perform() accepts, while rig.nav stays synchronous here to match selectSidebarNode/openPage/push/show/page callers and avoid late async clobbering.
   const navEntry=selected.entry
     ? (!selected.entry.conn&&preRig?.conn&&!preRig.ambiguous&&(config?.connections?.length??0)>1?{...selected.entry,conn:preRig.conn}:selected.entry)
     : {section:"topology",...((config?.connections?.length??0)>1&&config?.connectionId?{conn:config.connectionId}:{})};
@@ -907,7 +911,6 @@ export async function routeOpen(host,config,request={}){
   if(!host.routeOwner && !selected.background && forward){
     const explicitConn=selected.conn??selected.entry?.conn??selected.seat?.conn;
     const routedRig=!explicitConn&&selected.kind==="page"?(preRig??requestRig(host,selected,config)):null;
-    if(routedRig?.staleRigId)return fail(STALE_RIG_REFUSAL);
     const targetConn=explicitConn??(routedRig?.ambiguous?undefined:routedRig?.conn??(selected.kind==="page"&&!routedRig?.key?config?.connectionId:undefined));
     return forwardRigOpen(host,targetConn?{...selected,conn:targetConn}:selected);
   }
@@ -922,6 +925,7 @@ export async function routeOpen(host,config,request={}){
     if(current?.configInvalid)return fail(current.configInvalid);
     // ...and a CHANGED connection refuses it too: the captured rig and key belong to the daemon it was queued for (another address would open that rig's viewers in a space labelled for the new one).
     if(!configUnchanged(host,config))return fail("OpenRig's connection changed. Nothing was opened.");
+    if(!selected.background&&(selected.kind==="grid"||selected.kind==="page"&&!selected.home)&&requestRig(host,selected,config).staleRigId)return fail(STALE_RIG_REFUSAL);
     return perform(host,config,selected,rig,key,ambiguous,ambiguousReason,staleRigId);
   });
   const jobEntry=queueBarrier(job,host,0,previous);

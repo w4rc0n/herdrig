@@ -29,6 +29,9 @@ export function graphWorkForSeat(rows,seat,{byDestination=graphTasksByDestinatio
  const tasks=byDestination.get(sessionKey(seat.session))??[];
  return sorted?[...tasks].sort((a,b)=>(rowAt(b)??-Infinity)-(rowAt(a)??-Infinity)):tasks;
 }
+export function graphWorkPairTip(source,target,count=0){
+ return `${source} → ${target} · ${count?`${count} task${count===1?'':'s'} in progress`:'handoff'}`;
+}
 export function graphWorkLines(graph,rows,now){
  const seats=new Map(graph.pods.flatMap(p=>p.seats).map(s=>[sessionKey(s.session),s]).filter(([key])=>key)),pairs=new Map();
  for(const row of rows??[]){
@@ -47,10 +50,10 @@ export function graphWorkLines(graph,rows,now){
   // The sidebar's marks: working green (ansi2), waiting on someone amber (ansi3), stopped muted. Herdr's own `working` is ANSI yellow.
   line.color=line.chip==='needs you'?'ansi3':line.chip==='seat stopped'||status==='terminal_gone'?'muted':'ansi2';
   line.chipColor=line.chip==='needs you'?'blocked':null; // the "needs you" chip keeps its own needs colour
-  line.opacity=status==='active' ? .8 : line.color==='ansi3' ? .9 : status==='idle' ? .6 : .35;
+  line.opacity=status==='active' ? .8 : line.color==='ansi3' ? .9 : .35;
   const times=new Map(line.rows.map(row=>[row,rowAt(row)]));
   line.rows.sort((a,b)=>{const x=times.get(a),y=times.get(b);return x===y?0:x===null?1:y===null?-1:y-x;});
-  line.tip=`${line.source} → ${line.target} · ${line.rows.length} task${line.rows.length===1?'':'s'} in progress`+line.rows.slice(0,8).map(row=>{
+  line.tip=graphWorkPairTip(line.source,line.target,line.rows.length)+line.rows.slice(0,8).map(row=>{
    const at=times.get(row),minutes=at===null?null:Math.max(0,Math.floor((now-at)/60000)),age=minutes===null?'claim time not reported':minutes===0?'just now':`${minutes} min ago`;
    if(at!==null)line.nextChangeAt=Math.min(line.nextChangeAt,at+(minutes+1)*60000);
    return `\n${shortSummary(row.summary)} · ${age}`;
@@ -87,6 +90,8 @@ export class GraphWorkProjection{
      line.pulse=!reducedMotion;
     }
    }else if(line.status==='active')line.pulse=!reducedMotion;
+   if(reducedMotion&&(line.status==='active'||line.pulseUntil!==null))line.opacity=1;
+   if(line.dashed)line.tip=line.tip.replace(" in progress"," in progress · "+line.target+" is idle");
    nextStates.set(line.key,{status:line.status,idleSince});
   }
   this.states=nextStates;

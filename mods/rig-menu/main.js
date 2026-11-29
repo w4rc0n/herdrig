@@ -1077,10 +1077,10 @@ export default class RigMenu extends View {
 
   /** The config an action may send under: this dialog's own, but only while config.json still says the same (a list or another address typed since the
    *  dialog opened refuses; the dialog's connection is not used for a send after that). */
-  async currentConfig() {
+  async currentConfig(connection = props()?.target?.conn) {
     const fresh = await freshFileConfig();
     if (fresh.configInvalid) throw new GateRefusal(fresh.configInvalid);
-    if (this.openedOn && !sameDialogConfig(this.openedOn, fresh, props()?.target?.conn)) throw new GateRefusal(CONFIG_CHANGED_OPEN);
+    if (this.openedOn && !sameDialogConfig(this.openedOn, fresh, connection)) throw new GateRefusal(CONFIG_CHANGED_OPEN);
     const stale = rowsPublishedUnder(props()?.target, fresh);
     if (stale) throw new GateRefusal(stale);
     return this.config ?? configNow();
@@ -1195,12 +1195,13 @@ export default class RigMenu extends View {
   }
 
   async readResumePlan(target, reviewedConfig = null) {
-    const root = await this.currentConfig();
+    if (props().step?.planConn) target = { ...target, conn: props().step.planConn };
+    const root = await this.currentConfig(target.conn);
     if (reviewedConfig && !sameDialogConfig(reviewedConfig, root, target.conn)) throw new Error(CONFIG_CHANGED_OPEN);
     const conn = targetConnection(root,target);
     if (!conn.ok) throw new Error(conn.reason);
     const plan = await readRestorePlan({exec:execFor(conn.config),fetch:fetchFor(conn.config)},target,conn.config);
-    if (!sameDialogConfig(root, await this.currentConfig(), target.conn)) throw new Error(CONFIG_CHANGED_OPEN);
+    if (!sameDialogConfig(root, await this.currentConfig(target.conn), target.conn)) throw new Error(CONFIG_CHANGED_OPEN);
     return {plan, root};
   }
 
@@ -1249,7 +1250,7 @@ export default class RigMenu extends View {
     const {rig,rigId,conn,rowsConfig}=target;
     const fresh=(id,logicalId)=>this.dialogButton(t,div().id(id).px(8).h(24).rounded(5).bg(t.raised).cursor_pointer(),null,()=>dialog(
       {kind:"seat",rig,rigId,conn,logicalId,...(rowsConfig?{rowsConfig}:{})},{action:'fresh',confirm:true},RESULT_HEIGHT),false,'Start fresh…');
-    return kind==='plan'?restorePlanView(t,this.resumePlan,target.rig,button,fresh):rollCallView(t,this.resumeRollCall,button,fresh);
+    return kind==='plan'?restorePlanView(t,this.resumePlan,target.rig,button,props().step?.planConn ? null : fresh):rollCallView(t,this.resumeRollCall,button,fresh);
   }
 
   /** Re-reads `/api/rigs/:id/nodes` and compares `seatIdsOf(nodes)` against the roster the person reviewed (`reviewedSeats`). */
@@ -1456,7 +1457,10 @@ export default class RigMenu extends View {
         item("rig-snapshot", "Snapshot now", () => oneClick(rigTarget, "snapshot"));
         const stoppedRig = isRigStopped(rigTarget.lifecycle, this.rigSeats(rigTarget));
         if (!stoppedRig && rigTarget.lifecycle !== "stopped") item("rig-pause", "Pause rig…", () => dialog(rigTarget, { action: "pause", load: "pause" }, 360));
-        if (canOfferRigResume(this.config, shared, { ...rigTarget, conn: spaceConn, operatorDisabled: target.operatorDisabled }) && (stoppedRig || rigTarget.lifecycle !== "running")) item("rig-play", "Resume rig…", () => dialog(rigTarget, { action: "resume", confirm: true }, 380));
+        if (canOfferRigResume(this.config, shared, { ...rigTarget, conn: spaceConn, operatorDisabled: target.operatorDisabled }) && (stoppedRig || rigTarget.lifecycle !== "running")) {
+          const planConn = !rigTarget.conn && (this.config?.connections?.length ?? 0) > 1 ? spaceConn : null;
+          item("rig-play", "Resume rig…", () => dialog(rigTarget, { action: "resume", confirm: true, ...(planConn ? { planConn } : {}) }, 380));
+        }
       }
     }
     if (target.kind === "rig" || target.kind === "pod" || target.kind === "seat") {
@@ -1585,7 +1589,7 @@ export default class RigMenu extends View {
       // A native seat closed outside OpenRig. Offered, never done on its own.
       if (target.native) {
         item("rig-refresh", "Relaunch fresh…", () => dialog({ ...target, reason: "native seat closed outside OpenRig" }, { action: "fresh", confirm: true }, 220));
-        item("rig-play", "Resume…", () => dialog({ kind: "rig", rig: target.rig, conn: target.conn }, { action: "resume", confirm: true }, 380));
+        if (canOfferRigResume(this.config, shared, target)) item("rig-play", "Resume…", () => dialog({ kind: "rig", rig: target.rig, conn: target.conn }, { action: "resume", confirm: true }, 380));
       }
       if (target.reply !== "none" && !sweepFinding(target)) item("rig-reply", "Reply…", () => dialog(target, { input: true, placeholder: "Your answer, in your own words", action: "reply", multiLine: true }, 290), target.reply === "answer" ? "reply-answer" : "reply");
       const check = sweepFinding(target);
@@ -2098,7 +2102,7 @@ export default class RigMenu extends View {
       }
       return;
     }
-    if(step.action==='resume'&&(this.resumePlan?.ready!==true||this.result))return;
+    if(step.action==='resume'&&(step.planConn||this.resumePlan?.ready!==true||this.result))return;
     if(step.action==='resume')this.resetResumeRollCall();
     if(step.action==="close-old-views"){
       step={...step,views:this.oldStripViews(step)};
@@ -3014,6 +3018,7 @@ export default class RigMenu extends View {
         .child(field("Host (optional)", this.host));
     } else if (step.action === "resume" && !this.result && !this.busy) {
       body = this.resumeReadView(t,cx,target,'plan');
+      if (step.planConn) body = v_flex().gap(8).child(body).child(div().text_color(t.muted).child("Open this rig in Topology to resume it."));
     }
     const swapPlan = step.action === "change-model" ? this.swapPlan(target) : null;
     const confirmLabel = step.action === "change-model"
@@ -3042,7 +3047,7 @@ export default class RigMenu extends View {
       ||(step.load === "pause" || ["pause", "archive-rig", "delete-rig"].includes(step.action)) && !this.reviewReady()
       ||step.action==='close-old-views'&&!this.oldStripCloseOnly(step)&&!this.oldStripChoices?.some(choice=>choice.name===this.oldStripLayout); // No implicit layout choice.
     // change-model: after a failure that MAY have left, no second queue button (RESEND_UNSAFE); after a refusal that sent nothing it stays (nothing could have arrived).
-    const canConfirm = !!confirmLabel && !(step.action==='close-old-views'&&this.cleanupQueued) && !(step.action==='confirm-seat-compaction'&&this.compactionConfirmed)
+    const canConfirm = !!confirmLabel && !(step.action==='resume'&&step.planConn) && !(step.action==='close-old-views'&&this.cleanupQueued) && !(step.action==='confirm-seat-compaction'&&this.compactionConfirmed)
       && (step.action === "change-model" ? (!this.result || (!this.result.ok && this.result.notSent)) : (step.action === "launch-spec" || step.action === "new-rig" ? (!this.result?.ok && !this.uncertainAttempt) : step.action === "design-view" ? !this.result?.ok : this.inputCanSend(step))) && !this.busy && !step.run;
     const archiveReason = step.action === "delete-rig" ? capabilityDisableReason("archive-rig", this.caps(target)) : null;
     const heldUncertain = receiptUncertain(this.result);

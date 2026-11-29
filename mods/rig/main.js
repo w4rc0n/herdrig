@@ -56,7 +56,7 @@ import { RemoteMachine, detectDaemonMachine, offerForMachine, machineProbeExec, 
 import { knownOldProviderViews, readOldProviderViews, oldViewCandidates, closeOldViewsOnly, hasOldProviderStrip, ensureOldStripPage, visibleOldViewsGone, pruneOldViewsGone, oldStripCleanupOwner, oldStripCleanupBusy, oldStripBusyTip, releaseOldStripCleanup, rememberOwnLayout } from "./rig-old-views.js";
 import { layouts } from "herdr";
 import { rigLayoutAppearance, rigLayoutCardState, rigLayoutCard, keepRigLayout, finishRigLayoutRestore, RESTORE_AFTER_MS } from "./rig-layout-notice.js";
-import { HostWorkerViews } from "./rig-worker-controller.js";
+import { HostWorkerViews, workerViewKey } from "./rig-worker-controller.js";
 import {migrateConnectionState} from './rig-connection-migration.js';
 import {workerViewDetails} from "./rig-worker-views.js";
 import { archivedElements, withArchivedHosts } from "./rig-archived.js";
@@ -1344,7 +1344,11 @@ export default class RigSidebar extends View {
   }
 
   routeHost(cx, consent = null, feed = this.primary, attempt = null) {
-    return { ...this.attachHost(cx, consent, feed, attempt), notify, currentConfig:()=>feed.config, topology: () => feed.data?.topology ?? [], topologyLoaded: () => Boolean(feed.data && !feed.error && Array.isArray(feed.data.topology)), attentionItems: () => feed.data?.attentionItems ?? [], selfHostId: () => feed.healthz?.selfHostId,
+    const topologyLoaded = conn => {
+      const requested = conn ? this.exactFeed(conn) : feed;
+      return Boolean(requested?.data && !requested.error && Array.isArray(requested.data.topology));
+    };
+    return { ...this.attachHost(cx, consent, feed, attempt), notify, currentConfig:()=>feed.config, topology: () => feed.data?.topology ?? [], topologyLoaded, attentionItems: () => feed.data?.attentionItems ?? [], selfHostId: () => feed.healthz?.selfHostId,
       saveRouteState: patch => this.trackRouteOp(feed, attempt, true, () => this.saveSpaceState(patch)),
       syncGrid: (rig, options) => this.spaceController(cx, consent, feed, attempt).sync(rig, feed.config, options) };
   }
@@ -2009,7 +2013,7 @@ export default class RigSidebar extends View {
           pushTabPage({ shared, setShared, panes }, viewPane.tab, rigEntry, { spaceConn: machineSpaceConn(this.config, activeSp) });
           if (commands().some((c) => c.name === "tab.select")) run("tab.select", { id: viewPane.tab });
         }
-        this.reviewMachine(result, (cx, approval) => this.openRigSpace(cx, id, rebuild, approval,relocation,continueWorker,conn,exactId), feed, rig.name);
+        this.reviewMachine(result, (cx, approval) => this.openRigSpace(cx, rig.id, rebuild, approval, relocation, continueWorker, rigConn, true), feed, rig.name);
       }
       else if (result.relocated)this.gridMoveResult={...result,name:rig.name,rigId:rig.id,conn:rig.conn,machine:config.daemonMachine,
         changedRows:(result.changed??[]).map(session=>({name:this.gridSeatName(rig,session),reason:result.changedReasons?.[session]??"it changed"})),
@@ -2387,13 +2391,13 @@ export default class RigSidebar extends View {
       if(caps.hostWorkerViews)return this.hostWorkerAction(cx,id,target,action);
       const view=target.view??(target.rig?`rig:${target.rig}`:null);
       if(action==="open-view"&&view?.startsWith("rig:")){
-        const rig=(feed?.data?.topology??[]).find(r=>r.id===target.rigId||r.name===target.rig||r.name===view.slice(4));
+        const rig=this.workerRig(feed, acting.config, target, target.rig ?? view.slice(4));
         if (rig) {
           const conn=acting.config.connectionId;
-          return this.openRigSpace(cx, rig.id, null, null, null, null, conn);
+          return this.openRigSpace(cx, rig.id, null, null, null, null, conn, true);
         }
       }
-      const reason="Saved views and Follow need an OpenRig that can plan worker views.";
+      const reason=action==="open-view"&&target.rigId&&view?.startsWith("rig:") ? this.workerRigRefusal(feed) : "Saved views and Follow need an OpenRig that can plan worker views.";
       setShared("rig.status",{id,busy:false,ok:false,text:reason,at:Date.now()});cx.notify();return {ok:false,reason};
     }
     const title = actionTitle(target, action);
@@ -2531,25 +2535,52 @@ export default class RigSidebar extends View {
     if (Array.isArray(conns) && conns.length > 0 && !conns.some((c) => c.id === id)) return null;
     return this.feeds.slice(1).find((f) => f.id === id) ?? null;
   }
+  workerRig(feed, config, target, name = target.rig) {
+    return resolveRig(feed?.data?.topology, {
+      rigId: target.rigId, name, conn: config.connectionId, config: this.config, allowNameFallback: false,
+    }).rig;
+  }
+  workerRigRefusal(feed) {
+    return feed?.error || (Array.isArray(feed?.data?.topology)
+      ? STALE_RIG_REFUSAL
+      : "OpenRig hasn't loaded this rig yet. Try again in a moment.");
+  }
   async hostWorkerAction(cx,id,target,action,consent=null){
     const own=this.workerConnection(target);
     if(!own.ok){setShared("rig.status",{id,ok:false,busy:false,text:own.reason,at:Date.now()});cx.notify();return {ok:false,reason:own.reason};}
     const config=own.config;
-    const view=target.view??target.target??(target.rig?`rig:${target.rig}`:null),controller=this.workerController(cx,consent);
+    const requestedView=target.view??target.target??(target.rig?`rig:${target.rig}`:null);
+    const rigName=target.rig??(requestedView?.startsWith("rig:")?requestedView.slice(4):null);
+    // Maintenance acts on a saved view, even if its rig has left topology or it never named a rig.
+    const key=workerViewKey(config,requestedView);
+    const saved=action==="prune"||action==="follow" ? shared("rig.workerViews")?.[key]??shared("rig.spaceState")?.workerViews?.[key] : null;
+    const savedRigId=saved?.target?.id;
+    const conflictingRig=target.rigId&&savedRigId&&target.rigId!==savedRigId;
+    const maintenance=Boolean(saved)&&(!target.rigId||target.rigId===savedRigId);
+    const rig=maintenance||conflictingRig?null:this.workerRig(own.feed, config, target, rigName);
+    if(conflictingRig||(action!=="unfollow"&&!maintenance&&target.rigId&&!rig)){
+      const reason=conflictingRig?"That worker view belongs to a different rig. Nothing was changed.":this.workerRigRefusal(own.feed);
+      const result={ok:false,reason};
+      setShared("rig.status",{id,ok:false,busy:false,text:result.reason,at:Date.now()});
+      this.notifyResult("Worker view",result);
+      cx.notify();return result;
+    }
+    const view=rig&&action!=="unfollow"&&requestedView?.startsWith("rig:")?`rig:${rig.name}`:requestedView;
+    const controller=this.workerController(cx,consent);
     const progress={token:`${id}:${Date.now()}:${Math.random()}`,view,daemonUrl:config.daemonUrl,machine:config.daemonMachine};
     setShared("rig.workerProgress",progress);cx.notify();
     try{
-    // Palette routes carry the view descriptor, while row buttons also carry the rig. Resolve both against this connection's topology.
-    const rigName=target.rig??(view?.startsWith("rig:")?view.slice(4):null);
-    const rig=(own.feed.data?.topology??[]).find(r=>r.id===target.rigId||r.name===rigName);
     let result;
     if(action==="unfollow")result=await controller.stop(config,view);
     else result=await controller.sync(config,view,{explicit:true,target:rig?{id:rig.id,name:rig.name}:null,
       ...(target.plan?{expectedPlan:target.plan}:{}),...(action==="follow"?{following:true}:{}),
       ...(action==="prune"?{pruneMs:({"5m":300000,"10m":600000,"30m":1800000,"never":0})[target.prune]??0}:{}),
     });
+    const moveRig=rig??(maintenance&&savedRigId&&result.relocation?.rig===savedRigId
+      ? {id:savedRigId,name:saved.target.name,conn:config.connectionId}
+      : null);
     if(result.needsConsent)this.reviewMachine(result,(cx,approval)=>this.hostWorkerAction(cx,id,target,action,approval),own.feed,null,action==='follow'&&rigName?`Follow for ${rigName} starts when you close this.`:null); // approval resumes in the command loop's dispatch task, for this connection only
-    else if(result.needsRelocation)this.reviewGridMove(rig,result.relocation,null,{id,target,action});
+    else if(result.needsRelocation&&moveRig)this.reviewGridMove(moveRig,result.relocation,null,{id,target:{...target,rigId:moveRig.id},action});
     else{
       // The same card as the grid's failures, so the way forward stays on screen (see listRows).
       if(result.unconfirmedSpace&&rig)this.publishSpaceStatus(this.statusKey(rig),result);
@@ -2569,10 +2600,11 @@ export default class RigSidebar extends View {
   async focusWorkerSeat(cx,target,consent=null){
     const own=this.workerConnection(target);
     if(!own.ok)return this.notifyResult("Show in worker view",own);
-    const rig=(own.feed.data?.topology??[]).find(r=>r.id===target.rigId||r.name===target.rig);
+    const rig=this.workerRig(own.feed, own.config, target);
     const seat=rig?.pods?.flatMap(p=>p.seats??[]).find(s=>s.session===target.session||s.logicalId===target.logicalId);
     const session=target.session??seat?.session,config=own.config;
     const find=()=>{
+      if(!session)return null;
       const ts=terminals(),ps=panes(),ss=spaces();
       // A worker view first, then an Attach tile, then a live tile of the rig grid this action opens (role rig-grid).
       for(const role of ["worker-view","attach","rig-grid"]){
@@ -2588,6 +2620,7 @@ export default class RigSidebar extends View {
     };
     const focus=hit=>{runFor(config)("space.select",{id:hit.space.id});runFor(config)("tab.select",{id:hit.pane.tab});runFor(config)("pane.focus",{terminal:hit.tm.address});return {ok:true};};
     const hit=find();if(hit)return focus(hit);
+    if(target.rigId&&!rig)return this.notifyResult("Show in worker view",{ok:false,reason:this.workerRigRefusal(own.feed)});
     if(!rig||!session)return this.notifyResult("Show in worker view",{ok:false,reason:"That seat is no longer listed. Nothing was opened."});
     const result=await this.routeOpen(this.routeHost(cx,consent,own.feed),config,{kind:"grid",rigId:rig.id,conn:config.connectionId});
     if(result.needsConsent){this.reviewMachine(result,(next,approval)=>this.focusWorkerSeat(next,target,approval),own.feed,null,`${target.logicalId??seat?.logicalId??session}'s tile opens when you close this.`);return result;}

@@ -74,13 +74,13 @@ export function restorePlanView(t,plan,rig,button,fresh){
     .when(plan.changed===true,el=>el.child(div().id('resume-plan-changed').flex_none().child("The restore plan changed. Review it before resuming. Nothing was started.")))
     .child(div().id('resume-plan-snapshot').flex_none().child(plan.snapshot?`From the ${plan.snapshot.kind} snapshot taken ${relativeTimeText(instant)} (${formatAbsoluteTime(instant,{exact:true})})`:"No saved snapshot: OpenRig saves the current state, then restores from it."))
     .child(div().id('resume-plan-summary').flex_none().child(plan.summary))
-    .when(plan.nodes.some(n=>n.intendedAction==='awaiting-decision'),el=>el.child(div().id('resume-plan-decision').flex_none().child("Seats that need a decision aren't started. Start them fresh here, or resume the rest now.")))
+    .when(plan.nodes.some(n=>n.intendedAction==='awaiting-decision'),el=>el.child(div().id('resume-plan-decision').flex_none().child(fresh ? "Seats that need a decision aren't started. Start them fresh here, or resume the rest now." : "Seats that need a decision aren't started.")))
     .child(v_flex().id('resume-plan-rows').flex_1().min_h(0).gap(6).overflow_y_scrollbar().children(plan.nodes.map((n,i)=>v_flex().id(`resume-plan-seat-${i}`).gap(2)
       .child(div().child(`${n.logicalId} · ${ACTIONS[n.intendedAction]}`))
       .when(!!n.reason,el=>el.child(div().text_color(t.dim).child(plainError(n.reason).text)))
       .when(!!n.permission?.summary,el=>el.child(div().text_color(t.dim).child(String(n.permission.summary))))
       .when(!!n.runtimePrompt,el=>el.child(div().text_color(t.dim).child(String(n.runtimePrompt))))
-      .when(n.intendedAction==='awaiting-decision'&&n.freshRequired===true,el=>el.child(fresh(`resume-plan-fresh-${i}`,n.logicalId))))));
+      .when(!!fresh&&n.intendedAction==='awaiting-decision'&&n.freshRequired===true,el=>el.child(fresh(`resume-plan-fresh-${i}`,n.logicalId))))));
 }
 export function rollCallView(t,roll,button,fresh){
   if(!roll||roll.loading)return div().child('Checking which conversations came back…');
